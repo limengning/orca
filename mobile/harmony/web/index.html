@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Orca</title>
     <style>
       * {
@@ -16,7 +17,8 @@
         min-height: 100dvh;
         display: grid;
         place-items: center;
-        padding: 24px;
+        padding: calc(24px + var(--safe-top, 0px)) calc(24px + var(--safe-right, 0px))
+          calc(24px + var(--safe-bottom, 0px)) calc(24px + var(--safe-left, 0px));
       }
       main {
         width: min(100%, 384px);
@@ -88,7 +90,7 @@
       }
       .toast {
         position: fixed;
-        bottom: 24px;
+        bottom: calc(24px + var(--safe-bottom, 0px));
         z-index: 1;
         background: var(--panel);
         color: inherit;

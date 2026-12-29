@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit'
+import { window } from '@kit.ArkUI'
 import { webview } from '@kit.ArkWeb'
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit'
 import { vibrator } from '@kit.SensorServiceKit'
@@ -14,6 +15,13 @@ interface Request {
   socket: number
 }
 
+interface Insets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
 @Entry
 @Component
 struct Index {
@@ -23,6 +31,43 @@ struct Index {
   private port?: webview.WebMessagePort
   private socket: DirectSocket = new DirectSocket()
   private canGoBack: boolean = false
+  private display?: window.Window
+
+  aboutToAppear(): void {
+    void window.getLastWindow(this.context).then((main) => {
+      this.display = main
+      main.on('avoidAreaChange', () => this.publishInsets())
+    }).catch(() => {})
+  }
+
+  private readInsets(): Insets {
+    const main = this.display
+    if (!main) {
+      return { top: 0, right: 0, bottom: 0, left: 0 }
+    }
+    const height = main.getWindowProperties().windowRect.height
+    const area = (type: window.AvoidAreaType): window.AvoidArea => main.getWindowAvoidArea(type)
+    const toVp = (px: number): number => Math.max(0, Math.ceil(this.getUIContext().px2vp(px)))
+    const system = area(window.AvoidAreaType.TYPE_SYSTEM)
+    const indicator = area(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR)
+    const cutout = area(window.AvoidAreaType.TYPE_CUTOUT)
+    const topEdge = (avoidArea: window.AvoidArea): number => {
+      const rect = avoidArea.topRect
+      return rect.top + rect.height
+    }
+    return {
+      top: toVp(Math.max(topEdge(system), topEdge(cutout))),
+      bottom: toVp(indicator.bottomRect.height > 0 ? height - indicator.bottomRect.top : 0),
+      left: toVp(Math.max(system.leftRect.width, cutout.leftRect.width)),
+      right: toVp(Math.max(system.rightRect.width, cutout.rightRect.width))
+    }
+  }
+
+  private publishInsets(): void {
+    if (this.port) {
+      this.port.postMessageEvent(JSON.stringify({ insets: this.readInsets() }))
+    }
+  }
 
   private async invoke(request: Request, port: webview.WebMessagePort): Promise<string> {
     switch (request.method) {
@@ -71,6 +116,8 @@ struct Index {
       case 'back':
         this.canGoBack = request.value === 'enabled'
         break
+      case 'insets':
+        return JSON.stringify(this.readInsets())
       default:
         throw new Error('Unsupported request')
     }
@@ -110,6 +157,8 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.display?.off('avoidAreaChange')
+    this.display = undefined
     this.socket.close()
     this.port?.close()
     this.port = undefined
@@ -122,6 +171,7 @@ struct Index {
         .height('100%')
         .javaScriptAccess(true)
         .domStorageAccess(true)
+        .darkMode(WebDarkMode.Auto)
         .fileAccess(false)
         .multiWindowAccess(false)
         .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_CONTENT)

@@ -23,13 +23,18 @@ import {
   pageStorageKeysForRoute
 } from '../../src/mobile-web-shell/page-storage/page-storage-keys'
 import { notePageVersion } from '../../src/transport/connection/mobile-page-client-capabilities'
+import {
+  BridgeSafeAreaInsetsSchema,
+  ZERO_SAFE_AREA_INSETS,
+  type BridgeSafeAreaInsets
+} from '../../src/mobile-web-shell/bridge/page-geometry/bridge-safe-area-insets'
 import { startRuntimeStatusProbe } from '../../src/transport/connection/runtime-status-probe'
 import { markCompleteShellHostStatus } from '../../src/transport/connection/proven-host-status'
 import { createStableLogicalRpcClient } from '../../src/transport/connection/stable-logical-rpc-client'
 import { directPathForEndpoint } from '../../src/transport/relay/mobile-direct-endpoint-probe'
 import { connect } from '../../src/transport/rpc/direct-rpc-connect'
 import type { HostStatusReply } from '../../src/transport/hosts/host-status-reply-schema'
-import { native } from './native'
+import { native, onInsets } from './native'
 import { compatible, type Computer, type ConnectionFailure } from './pairing'
 
 declare const ORCA_MOBILE_PAGE: {
@@ -92,6 +97,20 @@ export function openComputer(
   let backClaimed = false
   let status: HostStatusReply | null = null
   let stopProbe: (() => void) | undefined
+  let safeArea: BridgeSafeAreaInsets = ZERO_SAFE_AREA_INSETS
+  const publishInsets = (next: BridgeSafeAreaInsets): void => {
+    safeArea = next
+    bridge?.publishSafeAreaInsets(next)
+  }
+  const stopInsets = onInsets(publishInsets)
+  void native('insets')
+    .then((value) => {
+      const parsed = BridgeSafeAreaInsetsSchema.safeParse(JSON.parse(value))
+      if (parsed.success) {
+        publishInsets(parsed.data)
+      }
+    })
+    .catch(() => {})
   let round = 0
   const timeout = setTimeout(() => events.leave(bridge ? 'page' : 'unreachable'), 30000)
 
@@ -120,6 +139,7 @@ export function openComputer(
       sessionId: mintShellSessionId(),
       sessionEstablished: false,
       route: { pathname },
+      safeAreaInsets: safeArea,
       host: {
         id,
         endpoint,
@@ -240,6 +260,7 @@ export function openComputer(
   return {
     back: () => backClaimed && (bridge?.sendBack() ?? false),
     close: () => {
+      stopInsets()
       clearTimeout(timeout)
       unsubscribe()
       stopProbe?.()

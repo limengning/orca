@@ -4,7 +4,8 @@ import { forgetHostPageStorage } from '../../src/mobile-web-shell/page-storage/r
 import { formatHostKeyFingerprint } from '../../src/pairing/pairing-peer-identity'
 import { paletteForScheme, radii, type as typography } from '../../src/theme/mobile-theme'
 import { PAIRING_INPUT_MAX_CHARACTERS } from '../../../src/shared/remote-runtime/pairing/mobile-pairing-protocol-limits'
-import { native } from './native'
+import { BridgeSafeAreaInsetsSchema } from '../../src/mobile-web-shell/bridge/page-geometry/bridge-safe-area-insets'
+import { native, onInsets, type Insets } from './native'
 import {
   pair,
   parseCode,
@@ -317,7 +318,23 @@ function applyTheme(): void {
   style.setProperty('--error', palette.statusRed)
   style.setProperty('--radius', radii.control + 'px')
 }
+function applyInsets(insets: Insets): void {
+  const style = document.documentElement.style
+  style.setProperty('--safe-top', insets.top + 'px')
+  style.setProperty('--safe-right', insets.right + 'px')
+  style.setProperty('--safe-bottom', insets.bottom + 'px')
+  style.setProperty('--safe-left', insets.left + 'px')
+}
 document.documentElement.lang = chinese ? 'zh-Hans' : 'en'
 applyTheme()
 dark.addEventListener('change', applyTheme)
+void native('insets')
+  .then((value) => {
+    const parsed = BridgeSafeAreaInsetsSchema.safeParse(JSON.parse(value))
+    if (parsed.success) {
+      applyInsets(parsed.data)
+    }
+  })
+  .catch(() => {})
+onInsets(applyInsets)
 createRoot(document.getElementById('root')!).render(<App />)

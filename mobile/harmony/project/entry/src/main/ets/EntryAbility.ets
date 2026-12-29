@@ -1,10 +1,30 @@
-import { UIAbility } from '@kit.AbilityKit'
+import { Configuration, ConfigurationConstant, UIAbility } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 
 export default class EntryAbility extends UIAbility {
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
     const main = stage.getMainWindowSync()
-    await main.setWindowLayoutFullScreen(false)
+    await main.setWindowLayoutFullScreen(true)
+    await this.applySystemBarColors(main)
     await stage.loadContent('pages/Index')
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    void window.getLastWindow(this.context)
+      .then((main) => this.applySystemBarColors(main, newConfig.colorMode))
+      .catch(() => {})
+  }
+
+  private async applySystemBarColors(
+    main: window.Window,
+    mode?: ConfigurationConstant.ColorMode
+  ): Promise<void> {
+    const dark =
+      (mode ?? this.context.config.colorMode) === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    const content = dark ? '#FFFFFF' : '#000000'
+    await main.setWindowSystemBarProperties({
+      statusBarContentColor: content,
+      navigationBarContentColor: content
+    })
   }
 }

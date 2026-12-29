@@ -11,6 +11,18 @@ type Method =
   | 'text'
   | 'binary'
   | 'close'
+  | 'insets'
+
+export type Insets = { top: number; right: number; bottom: number; left: number }
+
+const insetListeners = new Set<(insets: Insets) => void>()
+
+export function onInsets(listener: (insets: Insets) => void): () => void {
+  insetListeners.add(listener)
+  return () => {
+    insetListeners.delete(listener)
+  }
+}
 
 export type SocketEvent = {
   socket: number
@@ -34,6 +46,10 @@ const port = new Promise<MessagePort>((resolve, reject) => {
         return
       }
       const message = JSON.parse(data)
+      if (message.insets !== undefined) {
+        insetListeners.forEach((listener) => listener(message.insets))
+        return
+      }
       if (message.socket !== undefined) {
         sockets.get(message.socket)?.(message)
         return
