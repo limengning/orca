@@ -6,6 +6,7 @@
   "exclude": [
     "node_modules",
     "android",
+    "harmony/project",
     "ios",
     "src/worktree/catalog/large-catalog-page.test.ts",
     "src/session/native-chat/input/session-options/mobile-session-option-picks-host.test.ts"

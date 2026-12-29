@@ -1,0 +1,16 @@
+/.hvigor/
+/.idea/
+/.sign/
+/build/
+/entry/build/
+/local.properties
+/oh_modules/
+/entry/oh_modules/
+/oh-package-lock.json5
+/entry/oh-package-lock.json5
+/entry/src/main/resources/rawfile/
+*.hap
+*.p12
+*.p7b
+*.cer
+*.csr

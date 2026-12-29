@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node scripts/start-expo.mjs",
     "android": "expo run:android",
+    "harmony:prepare": "node harmony/prepare.mjs",
     "android:check": "node --import tsx --conditions=orca-source scripts/android-check.mjs",
     "ios": "expo run:ios",
     "native": "node scripts/native-client.mjs",

@@ -69,6 +69,26 @@ generated from older inputs. Expo caches iOS Simulator builds only, not physical
 `pnpm native fingerprint` prints the current hashes. On pull requests, the `Mobile native fingerprint`
 job reports in its summary whether the PR changes them, which means dev clients need a native rebuild.
 
+## HarmonyOS NEXT
+
+The HarmonyOS phone and tablet project targets API 26.0.1 and supports API 12 and later.
+It packages the mobile web screens with the app and uses ArkWeb, Scan Kit, Asset Store and
+Network Kit. It keeps one computer and connects directly over the local network. Relay,
+push notifications, shared agents, attachment picking and dictation are unavailable in this build.
+
+From the repository root, with Node.js 24+ and pnpm, prepare the bundled resources:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm -C mobile install --frozen-lockfile
+pnpm -C mobile harmony:prepare
+```
+
+Open [harmony/project](harmony/project) in DevEco Studio with the HarmonyOS 26.0.1 SDK.
+Configure signing for your device and build the entry HAP. Re-run `pnpm -C mobile harmony:prepare`
+after changing the web screens or shell. To pair, open **Settings → Mobile** on the computer,
+scan the QR code or paste the pairing code on the phone, and confirm the computer address.
+
 ## Run checks on a temporary Android emulator
 
 Choose an existing Android virtual device (AVD) from `emulator -list-avds`. Set `ANDROID_HOME` to
