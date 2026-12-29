@@ -9,6 +9,14 @@ export default class EntryAbility extends UIAbility {
     await stage.loadContent('pages/Index')
   }
 
+  onForeground(): void {
+    AppStorage.setOrCreate('appForeground', true)
+  }
+
+  onBackground(): void {
+    AppStorage.setOrCreate('appForeground', false)
+  }
+
   onConfigurationUpdate(newConfig: Configuration): void {
     void window.getLastWindow(this.context)
       .then((main) => this.applySystemBarColors(main, newConfig.colorMode))

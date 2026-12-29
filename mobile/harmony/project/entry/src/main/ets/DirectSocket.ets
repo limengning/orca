@@ -4,6 +4,9 @@ import { util } from '@kit.ArkTS'
 
 const base64 = new util.Base64Helper()
 
+// A dial that never settles would park the page's reconnect ladder forever.
+const CONNECT_TIMEOUT_MS = 15000
+
 // The phone holds one direct connection. A late close or write belongs to its original dial.
 export class DirectSocket {
   private active?: webSocket.WebSocket
@@ -22,7 +25,23 @@ export class DirectSocket {
         port.postMessageEvent(JSON.stringify({ socket: id, type, value }))
       }
     }
-    socket.on('open', () => post('open', ''))
+    let opened = false
+    let timedOut = false
+    const timer = setTimeout(() => {
+      if (!opened) {
+        timedOut = true
+        post('close', '1006')
+        this.close(id)
+      }
+    }, CONNECT_TIMEOUT_MS)
+    socket.on('open', () => {
+      if (timedOut) {
+        return
+      }
+      opened = true
+      clearTimeout(timer)
+      post('open', '')
+    })
     socket.on('message', (_, data) => {
       if (typeof data === 'string') {
         post('text', data)
@@ -42,6 +61,9 @@ export class DirectSocket {
     })
     if (!await socket.connect(endpoint)) {
       throw new Error('Could not start WebSocket')
+    }
+    if (timedOut) {
+      throw new Error('WebSocket connect timed out')
     }
   }
 

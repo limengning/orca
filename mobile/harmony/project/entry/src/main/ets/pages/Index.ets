@@ -32,6 +32,13 @@ struct Index {
   private socket: DirectSocket = new DirectSocket()
   private canGoBack: boolean = false
   private display?: window.Window
+  @StorageProp('appForeground') @Watch('onAppForegroundChange') appForeground: boolean = true
+
+  private onAppForegroundChange(): void {
+    if (this.port) {
+      this.port.postMessageEvent(JSON.stringify({ app: this.appForeground ? 'foreground' : 'background' }))
+    }
+  }
 
   aboutToAppear(): void {
     void window.getLastWindow(this.context).then((main) => {

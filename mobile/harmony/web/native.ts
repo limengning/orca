@@ -24,6 +24,17 @@ export function onInsets(listener: (insets: Insets) => void): () => void {
   }
 }
 
+export type AppState = 'foreground' | 'background'
+
+const appStateListeners = new Set<(state: AppState) => void>()
+
+export function onAppState(listener: (state: AppState) => void): () => void {
+  appStateListeners.add(listener)
+  return () => {
+    appStateListeners.delete(listener)
+  }
+}
+
 export type SocketEvent = {
   socket: number
   type: 'open' | 'close' | 'text' | 'binary'
@@ -48,6 +59,10 @@ const port = new Promise<MessagePort>((resolve, reject) => {
       const message = JSON.parse(data)
       if (message.insets !== undefined) {
         insetListeners.forEach((listener) => listener(message.insets))
+        return
+      }
+      if (message.app !== undefined) {
+        appStateListeners.forEach((listener) => listener(message.app))
         return
       }
       if (message.socket !== undefined) {

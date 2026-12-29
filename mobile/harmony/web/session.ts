@@ -34,7 +34,7 @@ import { createStableLogicalRpcClient } from '../../src/transport/connection/sta
 import { directPathForEndpoint } from '../../src/transport/relay/mobile-direct-endpoint-probe'
 import { connect } from '../../src/transport/rpc/direct-rpc-connect'
 import type { HostStatusReply } from '../../src/transport/hosts/host-status-reply-schema'
-import { native, onInsets } from './native'
+import { native, onAppState, onInsets } from './native'
 import { compatible, type Computer, type ConnectionFailure } from './pairing'
 
 declare const ORCA_MOBILE_PAGE: {
@@ -242,14 +242,22 @@ export function openComputer(
     }
   }
 
-  function visibilityChanged(): void {
-    if (document.hidden) {
-      bridge?.sendAppFrame({ type: 'appInactive' })
-    } else {
-      client.notifyForeground('app-resume')
-      bridge?.sendAppFrame({ type: 'appResumed', round: ++round })
+  let visible = !document.hidden
+  const setVisibility = (next: boolean): void => {
+    if (next === visible) {
+      return
     }
+    visible = next
+    if (!next) {
+      bridge?.sendAppFrame({ type: 'appInactive' })
+      return
+    }
+    // ArkWeb may skip visibilitychange across suspend/resume; the native event redials a parked socket.
+    client.notifyForeground('app-resume')
+    bridge?.sendAppFrame({ type: 'appResumed', round: ++round })
   }
+  const visibilityChanged = (): void => setVisibility(!document.hidden)
+  const stopAppState = onAppState((state) => setVisibility(state === 'foreground'))
 
   const updateScheme = () => bridge?.publishColorScheme(colorScheme())
   scheme.addEventListener('change', updateScheme)
@@ -261,6 +269,7 @@ export function openComputer(
     back: () => backClaimed && (bridge?.sendBack() ?? false),
     close: () => {
       stopInsets()
+      stopAppState()
       clearTimeout(timeout)
       unsubscribe()
       stopProbe?.()
