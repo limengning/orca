@@ -72,35 +72,47 @@ export function useMobileDictationTranscriptSoFar() {
 // With resendWhile the host dedupes, so a request whose reply a drop lost goes again after each reconnect too, while it still holds.
 export async function sendAcrossConnectionMove<T>(
   client: RpcClient,
-  send: () => Promise<T>,
+  send: (remainingMs: number) => Promise<T>,
   resendWhile?: () => boolean
 ): Promise<T> {
-  const again = () => (resendWhile ? sendAcrossConnectionMove(client, send, resendWhile) : send())
-  try {
-    return await send()
-  } catch (err) {
-    if (isLogicalClientCutoverError(err) && !isRpcDeliveryUnknown(err)) {
-      return again()
+  const deadline = Date.now() + MOBILE_DICTATION_RECONNECT_GRACE_MS
+  let remaining = MOBILE_DICTATION_RECONNECT_GRACE_MS
+  for (;;) {
+    try {
+      return await send(remaining)
+    } catch (err) {
+      const moved = isLogicalClientCutoverError(err)
+      const unknown = isRpcDeliveryUnknown(err)
+      const lostToDrop = moved || client.getState() !== 'connected'
+      const resend =
+        (moved && !unknown) ||
+        (isLogicalClientSuspendedError(err) && !unknown) ||
+        (resendWhile && unknown && lostToDrop)
+      remaining = deadline - Date.now()
+      if (!resend || remaining <= 0 || !(await waitForReconnect(client, remaining))) {
+        throw err
+      }
+      remaining = deadline - Date.now()
+      if (remaining <= 0 || (resendWhile && !resendWhile())) {
+        throw err
+      }
+      if (!resendWhile) {
+        return send(remaining)
+      }
     }
-    // A timeout on a connection still up gets no second try there; a reply lost to a drop does.
-    const lostToDrop = isLogicalClientCutoverError(err) || client.getState() !== 'connected'
-    const resend =
-      isLogicalClientSuspendedError(err) ||
-      (resendWhile !== undefined && isRpcDeliveryUnknown(err) && lostToDrop)
-    if (resend && (await waitForReconnect(client)) && (resendWhile?.() ?? true)) {
-      return again()
-    }
-    throw err
   }
 }
 
 // Every chunk refused during one outage shares a single wait instead of a listener and timer each.
 const reconnectWaits = new WeakMap<RpcClient, Promise<boolean>>()
 
-function waitForReconnect(client: RpcClient): Promise<boolean> {
+function waitForReconnect(client: RpcClient, remainingMs: number): Promise<boolean> {
+  if (client.getState() === 'connected') {
+    return Promise.resolve(true)
+  }
   let wait = reconnectWaits.get(client)
   if (!wait) {
-    wait = waitForRpcClientReconnected(client, MOBILE_DICTATION_RECONNECT_GRACE_MS).finally(() =>
+    wait = waitForRpcClientReconnected(client, remainingMs).finally(() =>
       reconnectWaits.delete(client)
     )
     reconnectWaits.set(client, wait)
@@ -245,7 +257,8 @@ async function sendHeldAudio(
 ): Promise<void> {
   // Check before taking: after a cancel, held audio may already belong to the next dictation.
   while (queue.isActive(dictationId)) {
-    const chunk = queue.heldAudio.takeNext()
+    const relayed = client.getActivePath?.() === 'relay' || client.getPendingPath?.() === 'relay'
+    const chunk = queue.heldAudio.takeNext(relayed)
     if (!chunk) {
       return
     }
@@ -271,10 +284,11 @@ async function sendAudioChunk(
   try {
     const reply = await sendAcrossConnectionMove(
       client,
-      () => {
+      (remainingMs) => {
         // Wait for a reconnect only as long as the host keeps the session; past that, fail and keep the text so far.
         const sent = dictationAudioChunkSend.request(client, params, {
-          timeoutMs: MOBILE_DICTATION_RECONNECT_GRACE_MS
+          timeoutMs: remainingMs,
+          budgetSpansConnect: true
         })
         return hostDedupesResends ? probeLivenessWhileWaiting(client, sent) : sent
       },
@@ -298,9 +312,7 @@ async function sendAudioChunk(
       queue.stopAtAudioLimit()
     }
   } catch (err) {
-    // A host that cannot dedupe loses only the audio in flight at a drop; for one that dedupes, still being offline here means the reconnect grace ran out and later held audio would wait it out again.
-    const graceExpired = hostDedupesResends && client.getState() !== 'connected'
-    if (!isRpcDeliveryUnknown(err) || graceExpired) {
+    if (!isRpcDeliveryUnknown(err) || hostDedupesResends) {
       queue.failActiveDictation(dictationId, err)
     }
   } finally {

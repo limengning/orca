@@ -1,4 +1,5 @@
 import type { RpcClient } from '../../transport/rpc/rpc-client-contract'
+import { isRpcDeliveryUnknown } from '../../transport/rpc/rpc-delivery-ambiguity'
 import { createMobileDictationId } from './mobile-dictation-session-state'
 import {
   concludeMobileDictationFailure,
@@ -19,10 +20,24 @@ export function failActiveMobileDictation(
   if (run.activeId.current !== dictationId) {
     return
   }
+  const client = run.client.current
+  if (
+    err instanceof Error &&
+    err.message === 'dictation_stream_not_started' &&
+    !isRpcDeliveryUnknown(err) &&
+    run.enabled.current &&
+    run.status.current === 'processing' &&
+    run.audioPhase.current === 'closed' &&
+    client?.getState() === 'connected' &&
+    run.recording.current.canResumeOn(client)
+  ) {
+    void retryMobileDictationOnHost(run, client)
+    return
+  }
   run.activeId.current = null
   const retryable = mobileDictationFailureRetryable(run.recording.current, run.engine.current)
   run.closeDictationAudio()
-  void releaseMobileDictationEngine(run, run.client.current, dictationId)
+  void releaseMobileDictationEngine(run, client, dictationId)
   concludeMobileDictationFailure(run, dictationId, err, retryable)
 }
 

@@ -174,7 +174,9 @@ export class RpcSessionLivenessWatchdog {
       !decisiveRunning &&
       this.now() - this.lastInboundAt >= DECISIVE_PROBE_TIMEOUT_MS
     ) {
-      this.startProbe(identity, DECISIVE_PROBE_TIMEOUT_MS)
+      this.missedProbes = 0
+      const limit = this.options.transport === 'relay' ? this.missedProbeLimit : 1
+      this.startProbe(identity, DECISIVE_PROBE_TIMEOUT_MS, limit)
     }
   }
 

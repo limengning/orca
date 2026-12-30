@@ -67,6 +67,7 @@ export function dictationMountAdapters(
             generation: 1,
             getCurrentGeneration: () => generation,
             getEnabled: () => true,
+            isSameClient: () => true,
             getActiveId: () => activeId,
             clearActiveId: (id: string) => {
               if (activeId === id) {

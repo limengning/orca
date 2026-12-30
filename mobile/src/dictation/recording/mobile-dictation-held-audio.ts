@@ -7,6 +7,7 @@ import type { DictationCaptureChunk } from '../../platform/audio-capture/dictati
 
 // Five minutes of 16 kHz PCM (9.6 MB): the longest recording kept for a replay to the computer.
 export const MAX_HELD_AUDIO_BYTES = DICTATION_SAMPLE_RATE * PCM_BYTES_PER_SAMPLE * 300
+const RELAY_CHUNK_BYTES = (DICTATION_SAMPLE_RATE * PCM_BYTES_PER_SAMPLE) / 2
 
 // Speech not sent yet, in order: held between the tap and the host's start reply, while every send slot is busy, and for a replay of the recording.
 export class MobileDictationHeldAudio {
@@ -45,15 +46,23 @@ export class MobileDictationHeldAudio {
   }
 
   // Merge into one wire-sized chunk so a backlog costs a few requests, not one per capture event.
-  takeNext(): DictationCaptureChunk | null {
+  takeNext(relayed = false): DictationCaptureChunk | null {
     if (this.held.length === 0) {
       return null
+    }
+    const maxBytes = relayed ? RELAY_CHUNK_BYTES : MAX_DICTATION_AUDIO_CHUNK_BYTES
+    const first = this.held[0]!
+    if (first.data.byteLength > maxBytes) {
+      this.held[0] = { data: first.data.subarray(maxBytes), droppedBytes: 0 }
+      this.heldBytes -= maxBytes
+      this.heldDroppedBytes -= first.droppedBytes
+      return { data: first.data.subarray(0, maxBytes), droppedBytes: first.droppedBytes }
     }
     let count = 0
     let bytes = 0
     let droppedBytes = 0
     for (const chunk of this.held) {
-      if (count > 0 && bytes + chunk.data.byteLength > MAX_DICTATION_AUDIO_CHUNK_BYTES) {
+      if (bytes + chunk.data.byteLength > maxBytes) {
         break
       }
       count += 1

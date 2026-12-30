@@ -10,7 +10,11 @@ import type {
   MobileDictationAudioPhase,
   MobileDictationTranscriptSoFar
 } from './mobile-dictation-audio-chunk'
-import { cancelDesktopDictation } from './mobile-dictation-desktop-start'
+import {
+  cancelDesktopDictation,
+  DictationStartTransportError
+} from './mobile-dictation-desktop-start'
+import { concludeMobileDictationFailure } from './mobile-dictation-failure'
 import {
   chooseMobileDictationRoute,
   phoneDictationBusyMessage,
@@ -54,7 +58,7 @@ export type MobileDictationRun = {
   // keepText: leave the words so far on screen (recording, finishing, or a failure kept for Retry).
   readonly applyStatus: (next: DictationStatus, keepText?: boolean) => void
   readonly showEngine: ShowMobileDictationEngine
-  readonly closeDictationAudio: () => void
+  readonly closeDictationAudio: () => void | Promise<void>
   // kept: the recording stays for Retry, the words so far stay shown, and nothing is inserted yet.
   readonly reportError: (err: unknown, kept?: boolean) => void
   readonly failActiveDictation: (dictationId: string, err: unknown) => void
@@ -279,6 +283,23 @@ export async function startMobileDictation(
   if (engine.kind === 'device') {
     commitMobileDictationOnDevice(run, dictationId, engine.fallback)
   } else if (client) {
-    await startMobileDictationOnHost(run, client, dictationId, generation)
+    run.recording.current.rememberHost(client)
+    if (run.status.current !== 'processing') {
+      run.applyStatus('recording')
+      run.showEngine('computer')
+      if (run.stopWhenStarted.current) {
+        void run.finish.current(dictationSessionErrorMessage('no-speech'))
+      }
+    }
+    try {
+      await startMobileDictationOnHost(run, client, dictationId, generation)
+    } catch (error) {
+      if (!(error instanceof DictationStartTransportError)) {
+        throw error
+      }
+      if (isCurrentGeneration() && run.enabled.current) {
+        concludeMobileDictationFailure(run, dictationId, error)
+      }
+    }
   }
 }

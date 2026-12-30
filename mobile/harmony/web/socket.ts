@@ -6,6 +6,7 @@ let nextSocket = 0
 // Injected only into the local shell. The mobile RPC client owns framing, timeouts and retries.
 export class WebSocket {
   static readonly OPEN = 1
+  static readonly orcaSupportsRequestHeaders = true
   readonly OPEN = WebSocket.OPEN
   readyState = 0
   bufferedAmount = 0
@@ -15,9 +16,13 @@ export class WebSocket {
   private readonly id = ++nextSocket
   private writes = Promise.resolve()
 
-  constructor(endpoint: string) {
+  constructor(
+    endpoint: string,
+    _protocols?: string | string[],
+    options?: { headers?: Record<string, string> }
+  ) {
     sockets.set(this.id, (event) => this.receive(event))
-    void native('connect', endpoint, this.id).catch(() => this.close(1006))
+    void native('connect', endpoint, this.id, options?.headers).catch(() => this.close(1006))
   }
 
   private receive(event: SocketEvent): void {
@@ -33,7 +38,7 @@ export class WebSocket {
         this.onmessage?.({ data: { base64: event.value } })
         break
       case 'close':
-        this.finish(Number(event.value))
+        this.finish(Number(event.value), event.reason)
     }
   }
 
@@ -66,9 +71,9 @@ export class WebSocket {
     }
   }
 
-  private finish(code: number): void {
+  private finish(code: number, reason = ''): void {
     sockets.delete(this.id)
     this.readyState = 3
-    queueMicrotask(() => this.onclose?.({ code, reason: '', wasClean: code === 1000 }))
+    queueMicrotask(() => this.onclose?.({ code, reason, wasClean: code === 1000 }))
   }
 }

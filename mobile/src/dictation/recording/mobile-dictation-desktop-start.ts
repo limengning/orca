@@ -12,6 +12,11 @@ import { pairedDictationFinishTimeoutMs } from '../../../../src/shared/speech/di
 import { rpcPayloadMember } from '../../transport/rpc/rpc-reader-payload'
 import { probeLivenessWhileWaiting } from '../../transport/rpc/rpc-liveness-probe-while-waiting'
 import type { RpcClient } from '../../transport/rpc/rpc-client-contract'
+import { isLogicalClientCutoverError } from '../../transport/connection/logical-client-cutover-error'
+import { isRpcDeliveryUnknown } from '../../transport/rpc/rpc-delivery-ambiguity'
+import { waitForRpcClientReconnected } from '../../transport/rpc/rpc-client-reconnect-wait'
+
+export class DictationStartTransportError extends Error {}
 
 type StartMobileDictationDesktopSessionOptions = {
   client: RpcClient
@@ -20,11 +25,12 @@ type StartMobileDictationDesktopSessionOptions = {
   generation: number
   getCurrentGeneration: () => number
   getEnabled: () => boolean
+  isSameClient: () => boolean
   getActiveId: () => string | null
   clearActiveId: (dictationId: string) => void
   setIdle: () => void
   commitRecordingStart: (hostDedupesResends: boolean) => void
-  rollbackRecordingStart: () => void
+  rollbackRecordingStart: () => void | Promise<void>
 }
 
 // The host refuses a phone's second start while its last one is still starting or closing; keyed by client so a start on any screen waits that out.
@@ -43,6 +49,9 @@ export function settledDesktopDictationWork(client: RpcClient): Promise<void> {
 
 // Offline there is nothing to cancel against; the host drops a session its phone stops reaching, so never wait for a reconnect.
 export function cancelDesktopDictation(client: RpcClient, dictationId: string): Promise<void> {
+  if (client.getState() !== 'connected') {
+    return Promise.resolve()
+  }
   const cancelled = probeLivenessWhileWaiting(
     client,
     dictationSessionCancel.request(client, { dictationId }, { failWhenDisconnected: true })
@@ -63,7 +72,10 @@ export async function finishDesktopDictation(
   const timeoutMs = pairedDictationFinishTimeoutMs(sentAudioSeconds)
   return dictationSessionFinish.interpret(
     await sendAcrossConnectionMove(client, () =>
-      dictationSessionFinish.request(client, { dictationId }, { timeoutMs })
+      probeLivenessWhileWaiting(
+        client,
+        dictationSessionFinish.request(client, { dictationId }, { timeoutMs })
+      )
     )
   )
 }
@@ -103,23 +115,65 @@ export function startMobileDictationDesktopSession(
   return started
 }
 
-async function startOnHost(options: StartMobileDictationDesktopSessionOptions): Promise<boolean> {
+async function requestDesktopStart(options: StartMobileDictationDesktopSessionOptions) {
   const { client, dictationId, worktreeId } = options
-  let hostDedupesResends = false
-
-  try {
-    // The mic is already recording, so a start stalled by a drop or a sleeping host must give up rather than hold it.
-    const reply = await probeLivenessWhileWaiting(
+  const generation = client.getGeneration?.()
+  const deadline = Date.now() + MOBILE_DICTATION_RECONNECT_GRACE_MS
+  const start = (timeoutMs: number) =>
+    probeLivenessWhileWaiting(
       client,
       dictationSessionStart.request(
         client,
         { dictationId, ...(worktreeId ? { worktreeId } : {}) },
-        { timeoutMs: MOBILE_DICTATION_RECONNECT_GRACE_MS }
+        { timeoutMs, budgetSpansConnect: true }
       )
-    ).catch(() => {
+    )
+  try {
+    return await start(MOBILE_DICTATION_RECONNECT_GRACE_MS)
+  } catch (error) {
+    const moved = isLogicalClientCutoverError(error) || generation !== client.getGeneration?.()
+    const retryBudget = () => {
+      const left = deadline - Date.now()
+      if (left <= 0 || !isCurrentStart(options) || !options.isSameClient()) {
+        throw error
+      }
+      return left
+    }
+    if (
+      (!moved && client.getState() === 'connected') ||
+      !(await waitForRpcClientReconnected(client, retryBudget()))
+    ) {
+      throw error
+    }
+    if (isRpcDeliveryUnknown(error)) {
+      const cancelled = await probeLivenessWhileWaiting(
+        client,
+        dictationSessionCancel.request(
+          client,
+          { dictationId },
+          { failWhenDisconnected: true, timeoutMs: retryBudget(), budgetSpansConnect: true }
+        )
+      )
+      if (!cancelled.ok) {
+        throw error
+      }
+    }
+    return start(retryBudget())
+  }
+}
+
+async function startOnHost(options: StartMobileDictationDesktopSessionOptions): Promise<boolean> {
+  const { client, dictationId } = options
+  let hostDedupesResends = false
+
+  try {
+    const reply = await requestDesktopStart(options).catch(() => {
       // Only transport failures reject here; host refusals carry their own message through interpret.
-      throw new Error(dictationSessionLostMessage(translate))
+      throw new DictationStartTransportError(dictationSessionLostMessage(translate))
     })
+    if (!options.isSameClient()) {
+      throw new DictationStartTransportError(dictationSessionLostMessage(translate))
+    }
     const started = dictationSessionStart.interpret(reply)
     hostDedupesResends =
       started != null && rpcPayloadMember(started, 'dedupesResentChunks') === true
@@ -128,7 +182,7 @@ async function startOnHost(options: StartMobileDictationDesktopSessionOptions): 
     // Capture already holds the screen; roll both back only while this start is current. A stale start could otherwise stop its replacement’s microphone. Capture itself has no start identity.
     if (wasCurrent) {
       try {
-        options.rollbackRecordingStart()
+        await options.rollbackRecordingStart()
       } catch {
         // A throwing rollback must neither skip desktop cancellation nor replace the original failure.
       }

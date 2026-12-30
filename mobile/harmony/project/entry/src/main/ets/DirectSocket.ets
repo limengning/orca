@@ -7,38 +7,38 @@ const base64 = new util.Base64Helper()
 // A dial that never settles would park the page's reconnect ladder forever.
 const CONNECT_TIMEOUT_MS = 15000
 
-// The phone holds one direct connection. A late close or write belongs to its original dial.
-export class DirectSocket {
-  private active?: webSocket.WebSocket
-  private id: number = 0
+interface SocketSlot {
+  socket: webSocket.WebSocket
+  timer: number
+}
 
-  async connect(id: number, endpoint: string, port: webview.WebMessagePort): Promise<void> {
-    if (!/^wss?:\/\//i.test(endpoint)) {
+// The page runs several sockets at once (direct reconnect ladder races the relay fallback),
+// so every dial keeps its own slot and events route strictly by id.
+export class DirectSocket {
+  private readonly sockets: Map<number, SocketSlot> = new Map()
+
+  async connect(id: number, endpoint: string, port: webview.WebMessagePort,
+    headers?: Record<string, string>): Promise<void> {
+    if (!/^wss?:\/\//i.test(endpoint) || (headers && !/^wss:\/\/[^/]+\/v1\/connect\//i.test(endpoint))) {
       throw new Error('Invalid WebSocket endpoint')
     }
-    this.close()
+    this.close(id)
     const socket = webSocket.createWebSocket()
-    this.active = socket
-    this.id = id
-    const post = (type: string, value: string): void => {
-      if (this.active === socket) {
-        port.postMessageEvent(JSON.stringify({ socket: id, type, value }))
+    const owned = (): boolean => this.sockets.get(id)?.socket === socket
+    const post = (type: string, value: string, reason?: string): void => {
+      if (owned()) {
+        port.postMessageEvent(JSON.stringify({ socket: id, type, value, reason }))
       }
     }
-    let opened = false
-    let timedOut = false
-    const timer = setTimeout(() => {
-      if (!opened) {
-        timedOut = true
+    const fail = (): void => {
+      if (owned()) {
         post('close', '1006')
         this.close(id)
       }
-    }, CONNECT_TIMEOUT_MS)
+    }
+    const timer = setTimeout(fail, CONNECT_TIMEOUT_MS)
+    this.sockets.set(id, { socket, timer })
     socket.on('open', () => {
-      if (timedOut) {
-        return
-      }
-      opened = true
       clearTimeout(timer)
       post('open', '')
     })
@@ -50,26 +50,26 @@ export class DirectSocket {
       }
     })
     socket.on('close', (_, result) => {
-      post('close', String(result.code))
-      if (this.active === socket) {
-        this.active = undefined
+      clearTimeout(timer)
+      post('close', String(result.code), result.reason)
+      if (owned()) {
+        this.sockets.delete(id)
       }
     })
-    socket.on('error', () => {
-      post('close', '1006')
-      this.close(id)
-    })
-    if (!await socket.connect(endpoint)) {
-      throw new Error('Could not start WebSocket')
-    }
-    if (timedOut) {
-      throw new Error('WebSocket connect timed out')
+    socket.on('error', fail)
+    try {
+      const options: webSocket.WebSocketRequestOptions = { header: headers }
+      if (!await socket.connect(endpoint, options)) {
+        fail()
+      }
+    } catch {
+      fail()
     }
   }
 
   async send(id: number, value: string, binary: boolean): Promise<void> {
-    const socket = this.active
-    if (!socket || this.id !== id) {
+    const socket = this.sockets.get(id)?.socket
+    if (!socket) {
       throw new Error('Connection closed')
     }
     const data = binary ? base64.decodeSync(value).buffer as ArrayBuffer : value
@@ -78,11 +78,20 @@ export class DirectSocket {
     }
   }
 
-  close(id: number = this.id): void {
-    if (id === this.id && this.active) {
-      const socket = this.active
-      this.active = undefined
-      socket.close().catch(() => false)
+  close(id?: number): void {
+    if (id === undefined) {
+      for (const slot of this.sockets.values()) {
+        clearTimeout(slot.timer)
+        slot.socket.close().catch(() => false)
+      }
+      this.sockets.clear()
+      return
+    }
+    const slot = this.sockets.get(id)
+    if (slot) {
+      this.sockets.delete(id)
+      clearTimeout(slot.timer)
+      slot.socket.close().catch(() => false)
     }
   }
 }

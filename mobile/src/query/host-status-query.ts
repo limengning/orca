@@ -16,7 +16,12 @@ export type HostStatusClient = UnvalidatedRpcRequestPort &
   Partial<Pick<RpcClient, 'getState' | 'getGeneration' | 'getLastConnectedAt' | 'requestRoute'>>
 
 // `readAt` (monotonic) is absent on a status the shell seeded: only an answer this world read stands in for a connect-time read.
-type LandedStatus = { reply: RpcResponse; status: HostStatusReply; readAt?: number }
+type LandedStatus = {
+  reply: RpcResponse
+  status: HostStatusReply
+  readAt?: number
+  readOnConnect?: boolean
+}
 type ConnectionStatus = { epoch: string; landed?: LandedStatus; pending?: Promise<RpcResponse> }
 
 // A connect starts several readers (descriptor, gates, the page) a beat apart; later mounts and taps read anew.
@@ -127,7 +132,7 @@ export function sendHostStatusRead(
   const connectedFor = Date.now() - (connection.getLastConnectedAt?.() ?? Infinity)
   const readFor = performance.now() - (entry.landed?.readAt ?? -Infinity)
   // The answer's own age is monotonic, so a wall clock stepped back cannot make an old one stand.
-  if (entry.landed && Math.max(connectedFor, readFor) < CONNECT_BURST_MS && connectedFor >= 0) {
+  if (entry.landed?.readOnConnect && readFor < CONNECT_BURST_MS && connectedFor >= 0) {
     return Promise.resolve(entry.landed.reply)
   }
   const owner = entry
@@ -137,7 +142,12 @@ export function sendHostStatusRead(
     const status = decodeHostStatusReply(reply)?.status
     const now = statusConnection(client)
     if (status && now?.connection === connection && now.epoch === epoch) {
-      owner.landed = { reply, status, readAt: performance.now() }
+      owner.landed = {
+        reply,
+        status,
+        readAt: performance.now(),
+        readOnConnect: connectedFor >= 0 && connectedFor < CONNECT_BURST_MS
+      }
     }
     return reply
   })

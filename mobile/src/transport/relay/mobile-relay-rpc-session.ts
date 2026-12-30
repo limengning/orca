@@ -20,6 +20,7 @@ import {
   type RpcRequestFrame
 } from '../rpc/rpc-envelope-fields'
 import { openRpcRequestBudget, resolvePostConnectRequestTimeout } from '../rpc/rpc-request-budget'
+import { probeLivenessWhileWaiting } from '../rpc/rpc-liveness-probe-while-waiting'
 import { isRpcResponse } from '../../../../src/shared/remote-runtime/rpc/rpc-response-shape'
 import { RelayDialStageTracker } from './relay-dial-stage'
 import { RelayPendingRequests } from './relay-pending-requests'
@@ -46,6 +47,7 @@ export function connectMobileRelayRpcSession(args: {
   deviceToken: string
   desktopPublicKeyB64: string
   requestTimeoutMs?: number
+  prefetchHostStatus?: boolean
   createSocket?: (url: string, headers?: Record<string, string>) => WebSocket
   onHostCloseReason?: (reason: RelayHostCloseReason) => void
   onLog?: ConnectionLogSink
@@ -65,6 +67,7 @@ export function connectMobileRelayRpcSession(args: {
   let resumeExpiresAt: number | null = null
   let failure: Error | null = null
   let closed = false
+  let initialStatus: Promise<RpcResponse> | undefined
   const resumeConfirmation = createMobileRelayResumeConfirmationTracker({
     relayHostId: args.relay.relayHostId,
     resumeConfirmReqId: args.resumeConfirmReqId,
@@ -113,7 +116,15 @@ export function connectMobileRelayRpcSession(args: {
       publishState('handshaking')
     },
     // Pipeline capabilities (counter 1) and pairing.getEndpoints (counter 2) right behind e2ee_auth (counter 0).
-    onReadyAccepted: resumeConfirmation.startEarly,
+    onReadyAccepted: () => {
+      resumeConfirmation.startEarly()
+      if (args.prefetchHostStatus && !args.showPass) {
+        initialStatus = sendRpc('status.get', undefined, requestTimeoutMs, true)
+        void initialStatus.catch(() => {
+          initialStatus = undefined
+        })
+      }
+    },
     onAuthenticated: () => {
       keyAuth?.onAuthenticated()
       resumeConfirmation.startAuthenticated(() => {
@@ -159,6 +170,13 @@ export function connectMobileRelayRpcSession(args: {
       )
       throwIfSignalAborted(options?.signal)
       options?.beforeSend?.()
+      if (initialStatus && method === 'status.get' && params === undefined && !options) {
+        const status = initialStatus
+        initialStatus = undefined
+        if (!closed && lastConnectedAt !== null && Date.now() - lastConnectedAt < 1_000) {
+          return probeLivenessWhileWaiting(client, status)
+        }
+      }
       return sendRpc(
         method,
         params,
@@ -300,6 +318,7 @@ export function connectMobileRelayRpcSession(args: {
 
   function teardownSession(error: Error): void {
     closed = true
+    initialStatus = undefined
     resumeConfirmation.cancel()
     livenessWatchdog.stop(livenessIdentity)
     streams.clear()

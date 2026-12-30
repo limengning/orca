@@ -2,17 +2,21 @@ import { common } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 import { webview } from '@kit.ArkWeb'
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit'
+import { connection } from '@kit.NetworkKit'
 import { vibrator } from '@kit.SensorServiceKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { LocalResources, PAGE_ORIGIN, SHELL_ORIGIN } from '../LocalResources'
 import { DirectSocket } from '../DirectSocket'
 import { forgetPairing, readPairing, savePairing } from '../Pairing'
+import { MediaStaging } from '../MediaStaging'
+import { AudioCapture } from '../AudioCapture'
 
 interface Request {
   id: number
   method: string
   value: string
   socket: number
+  headers?: Record<string, string>
 }
 
 interface Insets {
@@ -30,21 +34,76 @@ struct Index {
   private resources: LocalResources = new LocalResources(this.context.resourceManager)
   private port?: webview.WebMessagePort
   private socket: DirectSocket = new DirectSocket()
+  private media: MediaStaging = new MediaStaging()
+  private audioCapture: AudioCapture = new AudioCapture()
+  @State private pasteVisible: boolean = false
+  private finishPaste?: (granted: boolean) => void
   private canGoBack: boolean = false
   private display?: window.Window
+  private networkMonitor?: connection.NetConnection
+  private networkRegistered: boolean = false
+  private publishedNetwork: string = ''
   @StorageProp('appForeground') @Watch('onAppForegroundChange') appForeground: boolean = true
 
   private onAppForegroundChange(): void {
+    if (this.appForeground) {
+      this.publishNetwork()
+    }
     if (this.port) {
       this.port.postMessageEvent(JSON.stringify({ app: this.appForeground ? 'foreground' : 'background' }))
     }
   }
 
   aboutToAppear(): void {
+    this.watchNetwork()
     void window.getLastWindow(this.context).then((main) => {
       this.display = main
       main.on('avoidAreaChange', () => this.publishInsets())
     }).catch(() => {})
+  }
+
+  private watchNetwork(): void {
+    try {
+      const monitor = connection.createNetConnection()
+      this.networkMonitor = monitor
+      monitor.on('netAvailable', () => this.publishNetwork())
+      monitor.on('netLost', () => this.publishNetwork())
+      monitor.on('netCapabilitiesChange', () => this.publishNetwork())
+      monitor.register((error) => {
+        if (this.networkMonitor !== monitor) {
+          if (!error) {
+            monitor.unregister(() => {})
+          }
+        } else if (error) {
+          this.networkMonitor = undefined
+        } else {
+          this.networkRegistered = true
+          this.publishNetwork()
+        }
+      })
+    } catch {
+      this.networkMonitor = undefined
+    }
+  }
+
+  private publishNetwork(): void {
+    if (!this.port || !this.networkRegistered) {
+      return
+    }
+    try {
+      const current = connection.getDefaultNetSync()
+      let network = 'offline'
+      if (current.netId > 0) {
+        const bearers = connection.getNetCapabilitiesSync(current).bearerTypes
+        network = bearers.includes(connection.NetBearType.BEARER_WIFI) ? 'wifi' :
+          bearers.length === 1 && bearers.includes(connection.NetBearType.BEARER_CELLULAR) ? 'cellular' : 'other'
+      }
+      const key = current.netId + ':' + network
+      if (key !== this.publishedNetwork) {
+        this.port.postMessageEvent(JSON.stringify({ network }))
+        this.publishedNetwork = key
+      }
+    } catch {}
   }
 
   private readInsets(): Insets {
@@ -79,7 +138,7 @@ struct Index {
   private async invoke(request: Request, port: webview.WebMessagePort): Promise<string> {
     switch (request.method) {
       case 'connect':
-        await this.socket.connect(request.socket, request.value, port)
+        await this.socket.connect(request.socket, request.value, port, request.headers)
         break
       case 'text':
       case 'binary':
@@ -125,13 +184,76 @@ struct Index {
         break
       case 'insets':
         return JSON.stringify(this.readInsets())
+      case 'media.pick':
+        return this.media.pick(this.context, request.value, () => this.readClipboard())
+      case 'media.read':
+        return this.media.read(request.value)
+      case 'media.release':
+        return this.media.release(request.value)
+      case 'media.name':
+        return this.media.name(request.value)
+      case 'media.skipped':
+        return this.media.skipped()
+      case 'audio.start':
+        return this.audioCapture.start(this.context, this.display, request.value)
+      case 'audio.read':
+        return this.audioCapture.read(request.value)
+      case 'audio.stop':
+        return this.audioCapture.stop()
+      case 'clipboard.read':
+        const data = await this.readClipboard()
+        return JSON.stringify({ value: data.getPrimaryText() ?? '' })
+      case 'session.reset':
+        this.resetSession()
+        break
       default:
         throw new Error('Unsupported request')
     }
     return ''
   }
 
+  private async readClipboard(): Promise<pasteboard.PasteData> {
+    const board = pasteboard.getSystemPasteboard()
+    try {
+      return await board.getData()
+    } catch (error) {
+      if ((error as BusinessError).code !== 201 || this.finishPaste || !this.appForeground) {
+        throw new Error('Clipboard unavailable')
+      }
+    }
+    const granted = await new Promise<boolean>((resolve) => {
+      this.finishPaste = resolve
+      this.pasteVisible = true
+    })
+    if (!granted) {
+      throw new Error('Paste cancelled')
+    }
+    return board.getData()
+  }
+
+  private dismissPaste(granted: boolean): void {
+    this.pasteVisible = false
+    this.finishPaste?.(granted)
+    this.finishPaste = undefined
+  }
+
+  @Builder
+  pasteControl() {
+    Column() {
+      PasteButton().onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+        this.dismissPaste(result === PasteButtonOnClickResult.SUCCESS)
+      })
+    }.width('100%')
+  }
+
+  private resetSession(): void {
+    this.dismissPaste(false)
+    this.audioCapture.dispose()
+    this.media = new MediaStaging()
+  }
+
   private attachShell(): void {
+    this.resetSession()
     this.socket.close()
     this.port?.close()
     this.canGoBack = false
@@ -153,9 +275,15 @@ struct Index {
       }
     })
     this.controller.postMessage('orca.native', [ports[1]], SHELL_ORIGIN)
+    this.publishedNetwork = ''
+    this.publishNetwork()
   }
 
   onBackPress(): boolean {
+    if (this.pasteVisible) {
+      this.dismissPaste(false)
+      return true
+    }
     if (!this.port || !this.canGoBack) {
       return false
     }
@@ -164,8 +292,14 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    if (this.networkRegistered) {
+      this.networkMonitor?.unregister(() => {})
+      this.networkRegistered = false
+    }
+    this.networkMonitor = undefined
     this.display?.off('avoidAreaChange')
     this.display = undefined
+    this.resetSession()
     this.socket.close()
     this.port?.close()
     this.port = undefined
@@ -182,6 +316,10 @@ struct Index {
         .fileAccess(false)
         .multiWindowAccess(false)
         .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_CONTENT)
+        .bindSheet(this.pasteVisible, this.pasteControl, {
+          height: SheetSize.FIT_CONTENT,
+          onDisappear: () => this.dismissPaste(false)
+        })
         .onLoadIntercept((event) => {
           const origin = event.data.isMainFrame() ? SHELL_ORIGIN : PAGE_ORIGIN
           return event.data.getRequestUrl() !== origin + '/'

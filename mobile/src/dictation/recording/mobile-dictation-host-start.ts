@@ -26,6 +26,7 @@ export async function startMobileDictationOnHost(
     generation,
     getCurrentGeneration: () => run.generation.current,
     getEnabled: () => run.enabled.current,
+    isSameClient: () => run.client.current === client,
     getActiveId: () => run.activeId.current,
     clearActiveId: (id) => {
       if (run.activeId.current === id) {

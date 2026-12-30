@@ -121,7 +121,7 @@ export function useMobileDictation(options: UseMobileDictationOptions): UseMobil
     pendingChunksRef.current.clear()
     pendingAudioBudgetRef.current.reset()
     try {
-      void capture.end()
+      return capture.end()
     } catch (err) {
       // Cleanup must keep going when a synchronous seam throws, or the dictation state would leak.
       console.error('Failed to stop microphone recording', err)
@@ -231,7 +231,7 @@ export function useMobileDictation(options: UseMobileDictationOptions): UseMobil
       }
       generationRef.current += 1
       activeIdRef.current = null
-      closeDictationAudio()
+      void closeDictationAudio()
       // Settle before the host's cancel reply: a host that went quiet must not hold the mic button in its old state.
       if (kept) {
         reportError(new Error(reason), true)
@@ -269,7 +269,7 @@ export function useMobileDictation(options: UseMobileDictationOptions): UseMobil
       const dictationId = activeIdRef.current
       generationRef.current += 1
       activeIdRef.current = null
-      closeDictationAudio()
+      void closeDictationAudio()
       recordingRef.current.clear()
       capture.release()
       void releaseMobileDictationEngine(run, clientRef.current, dictationId)

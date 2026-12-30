@@ -1,5 +1,6 @@
 import type { ScheduleTimer } from '../../platform/timer-scheduler'
 import type { MobileRelayRpcSession } from './mobile-relay-rpc-session-contract'
+import type { RelayDialStage } from './relay-dial-stage'
 import { isExplicitCredentialRejection } from './relay-credential-eligibility'
 import {
   ReplacementAuthenticationTimeoutError,
@@ -26,14 +27,11 @@ function choosePreferredFailure(primaryError: Error | null, backupError: Error |
 // On cellular, a blackholed initial socket otherwise waits out the full 12 s opening deadline twice (#78722).
 export const RELAY_OPENING_HEDGE_MS = 2_500
 
-/**
- * Waits for a relay session to authenticate, launching one staggered backup socket if the primary
- * remains stuck in the `opening` stage past RELAY_OPENING_HEDGE_MS. Closes the losing socket.
- */
 export function waitForRelaySessionWithOpeningHedge(args: {
   primary: MobileRelayRpcSession
   openBackup: () => MobileRelayRpcSession
   timeoutMs: number
+  attachHedgeMs?: number
   aborted: () => boolean
   subscribeAbort?: (check: () => void) => () => void
   setTimer?: ScheduleTimer
@@ -88,23 +86,27 @@ export function waitForRelaySessionWithOpeningHedge(args: {
       reject(error)
     }
 
-    const onStage = primary.onDialStageChange?.((stage) => {
-      if (stage !== 'opening') {
-        clearHedge()
-      }
-    })
-    unsubStage = onStage ?? null
-
-    if (primary.getState() === 'connecting' && primary.getDialStage?.() === 'opening') {
-      hedgeTimer = setTimer(() => {
+    const armHedge = (stage: RelayDialStage | undefined): void => {
+      if (hedgeTimer !== null) {
+        clearTimer(hedgeTimer)
         hedgeTimer = null
-        unsubStage?.()
-        unsubStage = null
+      }
+      const delay =
+        stage === 'opening'
+          ? RELAY_OPENING_HEDGE_MS
+          : stage === 'awaiting-hello'
+            ? args.attachHedgeMs
+            : undefined
+      if (delay === undefined || primary.getState() !== 'connecting' || backup || settled) {
+        return
+      }
+      hedgeTimer = setTimer(() => {
+        clearHedge()
         if (
           settled ||
           aborted() ||
           primary.getState() !== 'connecting' ||
-          primary.getDialStage?.() !== 'opening'
+          primary.getDialStage?.() !== stage
         ) {
           return
         }
@@ -128,8 +130,10 @@ export function waitForRelaySessionWithOpeningHedge(args: {
             }
           }
         )
-      }, RELAY_OPENING_HEDGE_MS)
+      }, delay)
     }
+    unsubStage = primary.onDialStageChange?.(armHedge) ?? null
+    armHedge(primary.getDialStage?.())
 
     void waitForAuthenticated(primary, timeoutMs, aborted, subscribeAbort).then(
       () => win(primary, backup),

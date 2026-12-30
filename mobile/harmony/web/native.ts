@@ -1,4 +1,4 @@
-type Method =
+export type Method =
   | 'read'
   | 'save'
   | 'forget'
@@ -12,6 +12,16 @@ type Method =
   | 'binary'
   | 'close'
   | 'insets'
+  | 'media.pick'
+  | 'media.read'
+  | 'media.release'
+  | 'media.name'
+  | 'media.skipped'
+  | 'audio.start'
+  | 'audio.read'
+  | 'audio.stop'
+  | 'clipboard.read'
+  | 'session.reset'
 
 export type Insets = { top: number; right: number; bottom: number; left: number }
 
@@ -26,6 +36,22 @@ export function onInsets(listener: (insets: Insets) => void): () => void {
 
 export type AppState = 'foreground' | 'background'
 
+type Network = 'wifi' | 'cellular' | 'other' | 'offline'
+
+let network: Network | undefined
+const networkListeners = new Set<() => void>()
+
+export function currentNetwork(): Network | undefined {
+  return network
+}
+
+export function onNetworkChange(listener: () => void): () => void {
+  networkListeners.add(listener)
+  return () => {
+    networkListeners.delete(listener)
+  }
+}
+
 const appStateListeners = new Set<(state: AppState) => void>()
 
 export function onAppState(listener: (state: AppState) => void): () => void {
@@ -39,6 +65,7 @@ export type SocketEvent = {
   socket: number
   type: 'open' | 'close' | 'text' | 'binary'
   value: string
+  reason?: string
 }
 export const sockets = new Map<number, (event: SocketEvent) => void>()
 
@@ -57,6 +84,11 @@ const port = new Promise<MessagePort>((resolve, reject) => {
         return
       }
       const message = JSON.parse(data)
+      if (message.network !== undefined) {
+        network = message.network
+        networkListeners.forEach((listener) => listener())
+        return
+      }
       if (message.insets !== undefined) {
         insetListeners.forEach((listener) => listener(message.insets))
         return
@@ -81,7 +113,12 @@ const port = new Promise<MessagePort>((resolve, reject) => {
 let nextId = 0
 const pending = new Map<number, (ok: boolean, value: string) => void>()
 
-export async function native(method: Method, value = '', socket = 0): Promise<string> {
+export async function native(
+  method: Method,
+  value = '',
+  socket = 0,
+  headers?: Record<string, string>
+): Promise<string> {
   const channel = await port
   const id = ++nextId
   return new Promise((resolve, reject) => {
@@ -92,6 +129,6 @@ export async function native(method: Method, value = '', socket = 0): Promise<st
         reject(new Error(method))
       }
     })
-    channel.postMessage(JSON.stringify({ id, method, value, socket }))
+    channel.postMessage(JSON.stringify({ id, method, value, socket, headers }))
   })
 }

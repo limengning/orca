@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { forgetHostPageStorage } from '../../src/mobile-web-shell/page-storage/removed-host-page-storage'
 import { formatHostKeyFingerprint } from '../../src/pairing/pairing-peer-identity'
@@ -13,7 +13,7 @@ import {
   type Computer,
   type ConnectionFailure
 } from './pairing'
-import { openComputer } from './session'
+import { openComputer, type StartupStage } from './session'
 
 const chinese = navigator.language.startsWith('zh')
 const t = (zh: string, en: string) => (chinese ? zh : en)
@@ -23,8 +23,8 @@ const errors = {
     'Use a current pairing code from Mobile in Orca settings.'
   ),
   unreachable: t(
-    '无法直连电脑。请检查局域网连接和电脑上的 Orca。',
-    'Check your local network and that Orca is running on your computer.'
+    '无法连接电脑。请检查手机和电脑的网络，确认电脑上的 Orca 正在运行后重试。',
+    'Check that your phone and computer are online and Orca is running on your computer, then retry.'
   ),
   incompatible: t(
     '协议版本不兼容，请更新电脑和手机上的 Orca。',
@@ -42,6 +42,15 @@ const errors = {
   scan: t('扫码失败，请重试或粘贴配对码。', 'Could not scan. Try again or paste a pairing code.')
 }
 
+const startupLabels = {
+  relay: t('正在连接中继…', 'Connecting to Relay…'),
+  waiting: t('正在等待电脑接入中继…', 'Waiting for your computer to join Relay…'),
+  handshaking: t('正在建立安全连接…', 'Establishing a secure connection…'),
+  retrying: t('正在重试连接…', 'Retrying connection…'),
+  checking: t('正在检查电脑状态…', 'Checking your computer’s status…'),
+  loading: t('正在加载工作区…', 'Loading workspaces…')
+}
+
 function Workspace({
   computer,
   leave
@@ -49,12 +58,13 @@ function Workspace({
   computer: Computer
   leave: (failure?: ConnectionFailure) => void
 }) {
-  const [loading, setLoading] = useState(true)
+  const [stage, setStage] = useState<StartupStage | null>('direct')
   const [notice, setNotice] = useState(false)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
     const session = openComputer(computer, {
-      painted: () => setLoading(false),
+      progress: setStage,
+      painted: () => setStage(null),
       leave,
       unsupported: () => {
         clearTimeout(timer)
@@ -74,11 +84,13 @@ function Workspace({
       session.close()
     }
   }, [computer, leave])
-  if (loading) {
+  if (stage) {
     return (
       <main>
         <p role="status">
-          {t('正在连接', 'Connecting to')} {new URL(computer.endpoint).host}…
+          {stage === 'direct'
+            ? t('正在连接', 'Connecting to') + ' ' + new URL(computer.endpoint).host + '…'
+            : startupLabels[stage]}
         </p>
         <button className="quiet" onClick={() => leave()}>
           {t('取消', 'Cancel')}
@@ -109,6 +121,7 @@ function App() {
     setFailure(error)
     setScreen('home')
   }, [])
+  const autoResumed = useRef(false)
 
   useEffect(() => {
     void readSavedComputer()
@@ -116,6 +129,15 @@ function App() {
       .catch(() => setFailure('storage'))
       .finally(() => setBusy(false))
   }, [])
+
+  // Saved pairing connects on launch, one attempt per mount so a failure leaves the user in control.
+  useEffect(() => {
+    if (busy || autoResumed.current || !saved) {
+      return
+    }
+    autoResumed.current = true
+    setScreen('workspace')
+  }, [busy, saved])
 
   useEffect(() => {
     void native('back', screen === 'home' ? 'disabled' : 'enabled').catch(() =>

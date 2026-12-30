@@ -73,8 +73,14 @@ job reports in its summary whether the PR changes them, which means dev clients 
 
 The HarmonyOS phone and tablet project targets API 26.0.1 and supports API 12 and later.
 It packages the mobile web screens with the app and uses ArkWeb, Scan Kit, Asset Store and
-Network Kit. It keeps one computer and connects directly over the local network. Relay,
-push notifications, shared agents, attachment picking and dictation are unavailable in this build.
+Network Kit. It remembers one computer and reconnects on launch. It normally tries a direct
+connection first and can fall back to Relay when the pairing includes a saved Relay endpoint
+and credential. On cellular it skips the initial private LAN dial when Relay is available.
+When Wi-Fi returns, it tries the direct connection again and switches only after the computer
+authenticates.
+Use Photos or Files to attach up to eight items (18 MiB each). Dictation uses the phone's
+microphone and transcribes on the paired computer. Push notifications and shared agents are
+unavailable in this build.
 
 From the repository root, with Node.js 24+ and pnpm, prepare the bundled resources:
 
