@@ -25,6 +25,10 @@ export class PhoneSharedAgentFollows<C> {
     }
   }
 
+  async settled(pairedHostId: string): Promise<void> {
+    await this.running.get(pairedHostId)?.done
+  }
+
   async run(pairedHostId: string, client: C): Promise<void> {
     const running = this.running.get(pairedHostId)
     if (running) {

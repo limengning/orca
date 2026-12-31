@@ -1,6 +1,6 @@
 {
   app: {
-    bundleName: 'dev.orca.app',
+    bundleName: 'site.6980.orca',
     vendor: 'Orca',
     versionCode: 1,
     versionName: '0.0.86',

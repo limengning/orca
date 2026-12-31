@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { phoneSharedAgents } from '../../src/bots/shared-agents/phone-shared-agents'
 import { forgetHostPageStorage } from '../../src/mobile-web-shell/page-storage/removed-host-page-storage'
 import { formatHostKeyFingerprint } from '../../src/pairing/pairing-peer-identity'
 import { paletteForScheme, radii, type as typography } from '../../src/theme/mobile-theme'
 import { PAIRING_INPUT_MAX_CHARACTERS } from '../../../src/shared/remote-runtime/pairing/mobile-pairing-protocol-limits'
 import { BridgeSafeAreaInsetsSchema } from '../../src/mobile-web-shell/bridge/page-geometry/bridge-safe-area-insets'
-import { native, onInsets, type Insets } from './native'
+import { native, onInsets, onPushTap, type Insets } from './native'
+import { wipeDeviceRows } from './device-state'
 import {
+  forgetComputer,
   pair,
   parseCode,
   readSavedComputer,
+  readSavedComputers,
   type Computer,
   type ConnectionFailure
 } from './pairing'
 import { openComputer, type StartupStage } from './session'
+import { changePush, forgetPush, harmonyPushEnabled, pushOptedIn, readPushTarget } from './push'
 
 const chinese = navigator.language.startsWith('zh')
 const t = (zh: string, en: string) => (chinese ? zh : en)
@@ -53,13 +58,16 @@ const startupLabels = {
 
 function Workspace({
   computer,
-  leave
+  leave,
+  target
 }: {
   computer: Computer
   leave: (failure?: ConnectionFailure) => void
+  target?: { href?: string }
 }) {
   const [stage, setStage] = useState<StartupStage | null>('direct')
   const [notice, setNotice] = useState(false)
+  const current = useRef<ReturnType<typeof openComputer> | null>(null)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
     const session = openComputer(computer, {
@@ -72,6 +80,7 @@ function Workspace({
         timer = setTimeout(() => setNotice(false), 3000)
       }
     })
+    current.current = session
     const back = () => {
       if (!session.back()) {
         leave()
@@ -82,8 +91,14 @@ function Workspace({
       clearTimeout(timer)
       window.removeEventListener('orca-back', back)
       session.close()
+      current.current = null
     }
   }, [computer, leave])
+  useEffect(() => {
+    if (target?.href) {
+      current.current?.open(target.href)
+    }
+  }, [computer, target])
   if (stage) {
     return (
       <main>
@@ -105,39 +120,81 @@ function Workspace({
   ) : null
 }
 
-type Screen = 'home' | 'paste' | 'confirm' | 'forget' | 'workspace'
+type Screen = 'home' | 'paste' | 'confirm' | 'forget' | 'workspace' | 'notifications'
+const LAST_COMPUTER = 'orca:harmony-last-computer'
 
 function App() {
   const [screen, setScreen] = useState<Screen>('home')
   const [busy, setBusy] = useState(true)
   const [failure, setFailure] = useState<keyof typeof errors>()
-  const [saved, setSaved] = useState<Computer>()
+  const [computers, setComputers] = useState<Computer[]>([])
+  const [selected, setSelected] = useState<Computer>()
   const [candidate, setCandidate] = useState<Computer>()
   const [code, setCode] = useState('')
+  const [target, setTarget] = useState<{ href?: string }>()
+  const [pushResult, setPushResult] = useState<string>()
 
   const home = useCallback((error?: ConnectionFailure): void => {
     setCode('')
     setCandidate(undefined)
+    setSelected(undefined)
+    setTarget(undefined)
     setFailure(error)
     setScreen('home')
   }, [])
-  const autoResumed = useRef(false)
-
   useEffect(() => {
-    void readSavedComputer()
-      .then(setSaved)
-      .catch(() => setFailure('storage'))
-      .finally(() => setBusy(false))
-  }, [])
-
-  // Saved pairing connects on launch, one attempt per mount so a failure leaves the user in control.
-  useEffect(() => {
-    if (busy || autoResumed.current || !saved) {
+    if (!harmonyPushEnabled || busy) {
       return
     }
-    autoResumed.current = true
-    setScreen('workspace')
-  }, [busy, saved])
+    let active = true
+    const read = () => {
+      void native('push.tap')
+        .then(async (raw) => {
+          const next = readPushTarget(raw, computers)
+          if (!next || !active) {
+            return
+          }
+          const computer = await readSavedComputer(next.computer.id)
+          if (!computer || !active) {
+            return
+          }
+          localStorage.setItem(LAST_COMPUTER, computer.id)
+          setSelected((current) => (current?.id === computer.id ? current : computer))
+          setTarget({ href: next.href })
+          setFailure(undefined)
+          setScreen('workspace')
+        })
+        .catch(() => {})
+    }
+    const stop = onPushTap(read)
+    read()
+    return () => {
+      active = false
+      stop()
+    }
+  }, [busy, computers])
+  useEffect(() => {
+    let active = true
+    void readSavedComputers()
+      .then((saved) => {
+        if (!active) {
+          return
+        }
+        setComputers(saved)
+        const lastId = localStorage.getItem(LAST_COMPUTER)
+        const last =
+          saved.find(({ id }) => id === lastId) ?? (saved.length === 1 ? saved[0] : undefined)
+        if (last) {
+          setSelected(last)
+          setScreen('workspace')
+        }
+      })
+      .catch(() => setFailure('storage'))
+      .finally(() => setBusy(false))
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     void native('back', screen === 'home' ? 'disabled' : 'enabled').catch(() =>
@@ -186,12 +243,9 @@ function App() {
       if (typeof result === 'string') {
         setFailure(result)
       } else {
-        if (saved && saved.id !== result.id) {
-          void forgetHostPageStorage(saved.id).catch(() => {})
-        }
         setCandidate(undefined)
-        setSaved(result)
-        setScreen('workspace')
+        setComputers((current) => [...current.filter(({ id }) => id !== result.id), result])
+        connectTo(result)
       }
     } catch {
       setFailure('unreachable')
@@ -200,15 +254,24 @@ function App() {
     }
   }
 
-  async function forget(): Promise<void> {
+  function connectTo(computer: Computer): void {
+    localStorage.setItem(LAST_COMPUTER, computer.id)
+    setTarget(undefined)
+    setSelected(computer)
+    setScreen('workspace')
+  }
+
+  async function reconnect(id: string): Promise<void> {
     setBusy(true)
+    setFailure(undefined)
     try {
-      await native('forget')
-      setSaved(undefined)
-      home()
-      if (saved) {
-        await forgetHostPageStorage(saved.id)
+      const current = await readSavedComputer(id)
+      if (!current) {
+        setComputers((saved) => saved.filter((computer) => computer.id !== id))
+        setFailure('storage')
+        return
       }
+      connectTo(current)
     } catch {
       setFailure('storage')
     } finally {
@@ -216,8 +279,73 @@ function App() {
     }
   }
 
-  if (screen === 'workspace' && saved) {
-    return <Workspace computer={saved} leave={home} />
+  async function forget(): Promise<void> {
+    if (!selected) {
+      return
+    }
+    const { id } = selected
+    setBusy(true)
+    try {
+      await forgetPush(selected)
+      await phoneSharedAgents().forgetComputer(id)
+      await wipeDeviceRows(id)
+      await forgetComputer(id)
+      setComputers((current) => current.filter((computer) => computer.id !== id))
+      if (localStorage.getItem(LAST_COMPUTER) === id) {
+        localStorage.removeItem(LAST_COMPUTER)
+      }
+      home()
+      await forgetHostPageStorage(id)
+    } catch {
+      setFailure('storage')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function updatePush(enabled: boolean): Promise<void> {
+    if (!selected) {
+      return
+    }
+    setBusy(true)
+    setPushResult(t('正在更新通知设置…', 'Updating notifications…'))
+    try {
+      const computer = await readSavedComputer(selected.id)
+      if (!computer) {
+        throw new Error('Pairing no longer exists')
+      }
+      const outcome = await changePush(computer, enabled)
+      setPushResult(
+        outcome === 'done'
+          ? enabled
+            ? t('电脑已登记推送。', 'The computer registered for push.')
+            : t('电脑已关闭推送。', 'The computer stopped push delivery.')
+          : outcome === 'pending'
+            ? t(
+                '电脑未确认，下次连接时重试。',
+                'Not confirmed by the computer. Orca will retry when you reconnect.'
+              )
+            : t(
+                '无法获取推送凭据。请检查系统通知权限。',
+                'Push is unavailable. Check system notification permissions.'
+              )
+      )
+    } catch {
+      setFailure('storage')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function showComputerSetting(computer: Computer, setting: 'notifications' | 'forget'): void {
+    setPushResult(undefined)
+    setFailure(undefined)
+    setSelected(computer)
+    setScreen(setting)
+  }
+
+  if (screen === 'workspace' && selected) {
+    return <Workspace key={selected.id} computer={selected} leave={home} target={target} />
   }
   const cancel = (
     <button className="quiet" onClick={() => home()}>
@@ -232,18 +360,40 @@ function App() {
           ? t('确认配对', 'Confirm pairing')
           : screen === 'forget'
             ? t('移除电脑？', 'Forget computer?')
-            : 'Orca'}
+            : harmonyPushEnabled && screen === 'notifications'
+              ? t('通知', 'Notifications')
+              : 'Orca'}
       </h1>
       <fieldset disabled={busy}>
         {screen === 'home' && (
           <>
-            {saved ? (
-              <>
-                <p>{new URL(saved.endpoint).host}</p>
-                <button className="primary" onClick={() => setScreen('workspace')}>
-                  {t('连接电脑', 'Connect')}
-                </button>
-              </>
+            {computers.length ? (
+              <ul className="computers" aria-label={t('已配对电脑', 'Paired computers')}>
+                {computers.map((computer) => {
+                  const address = new URL(computer.endpoint).host
+                  return (
+                    <li key={computer.id}>
+                      <button onClick={() => void reconnect(computer.id)}>{address}</button>
+                      {harmonyPushEnabled && (
+                        <button
+                          className="quiet"
+                          aria-label={t('通知设置 ', 'Notifications for ') + address}
+                          onClick={() => showComputerSetting(computer, 'notifications')}
+                        >
+                          {t('通知', 'Notifications')}
+                        </button>
+                      )}
+                      <button
+                        className="quiet"
+                        aria-label={t('移除电脑 ', 'Forget computer ') + address}
+                        onClick={() => showComputerSetting(computer, 'forget')}
+                      >
+                        {t('移除', 'Forget')}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
             ) : (
               <p>
                 {t(
@@ -252,7 +402,7 @@ function App() {
                 )}
               </p>
             )}
-            <button className={saved ? '' : 'primary'} onClick={scan}>
+            <button className={computers.length ? '' : 'primary'} onClick={scan}>
               {t('扫描二维码', 'Scan QR code')}
             </button>
             <button
@@ -263,17 +413,6 @@ function App() {
             >
               {t('粘贴配对码', 'Paste pairing code')}
             </button>
-            {saved && (
-              <button
-                className="quiet"
-                onClick={() => {
-                  setFailure(undefined)
-                  setScreen('forget')
-                }}
-              >
-                {t('移除电脑', 'Forget computer')}
-              </button>
-            )}
           </>
         )}
         {screen === 'paste' && (
@@ -297,10 +436,8 @@ function App() {
           <>
             <p>{new URL(candidate.endpoint).host}</p>
             <code>{formatHostKeyFingerprint(candidate.publicKeyB64)}</code>
-            {saved && (
-              <p>
-                {t('配对成功后将替换已保存的电脑。', 'Pairing will replace the saved computer.')}
-              </p>
+            {computers.some(({ id }) => id === candidate.id) && (
+              <p>{t('这将更新这台电脑的配对。', 'This updates the pairing for this computer.')}</p>
             )}
             <button className="primary" onClick={() => accept(candidate)}>
               {busy ? t('正在配对…', 'Pairing…') : t('配对并连接', 'Pair and connect')}
@@ -308,11 +445,29 @@ function App() {
             {cancel}
           </>
         )}
-        {screen === 'forget' && saved && (
+        {screen === 'forget' && selected && (
           <>
-            <p>{new URL(saved.endpoint).host}</p>
+            <p>{new URL(selected.endpoint).host}</p>
             <p>{t('移除后需要重新配对。', 'You will need a new pairing code to reconnect.')}</p>
             <button onClick={forget}>{t('移除', 'Forget')}</button>
+            {cancel}
+          </>
+        )}
+        {harmonyPushEnabled && screen === 'notifications' && selected && (
+          <>
+            <p>{new URL(selected.endpoint).host}</p>
+            <p>
+              {t(
+                '开启后，电脑可通过华为推送发送任务提醒。',
+                'Allow this computer to send task alerts through Huawei Push Kit.'
+              )}
+            </p>
+            <button onClick={() => void updatePush(!pushOptedIn(selected.id))}>
+              {pushOptedIn(selected.id)
+                ? t('关闭推送', 'Disable push')
+                : t('开启推送', 'Enable push')}
+            </button>
+            {pushResult && <p role="status">{pushResult}</p>}
             {cancel}
           </>
         )}

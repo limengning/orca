@@ -1,7 +1,22 @@
 export type Method =
-  | 'read'
-  | 'save'
-  | 'forget'
+  | 'pairing.list'
+  | 'pairing.read'
+  | 'pairing.save'
+  | 'pairing.forget'
+  | 'pairing.legacy'
+  | 'pairing.legacy.remove'
+  | 'store.rows'
+  | 'store.wipe'
+  | 'store.private'
+  | 'shared.http'
+  | 'push.tap'
+  | 'push.token'
+  | 'file.begin'
+  | 'file.append'
+  | 'file.release'
+  | 'file.present'
+  | 'file.fetchImage'
+  | 'file.nameImage'
   | 'scan'
   | 'open'
   | 'copy'
@@ -53,6 +68,14 @@ export function onNetworkChange(listener: () => void): () => void {
 }
 
 const appStateListeners = new Set<(state: AppState) => void>()
+const pushTapListeners = new Set<() => void>()
+
+export function onPushTap(listener: () => void): () => void {
+  pushTapListeners.add(listener)
+  return () => {
+    pushTapListeners.delete(listener)
+  }
+}
 
 export function onAppState(listener: (state: AppState) => void): () => void {
   appStateListeners.add(listener)
@@ -81,6 +104,10 @@ const port = new Promise<MessagePort>((resolve, reject) => {
     channel.onmessage = ({ data }) => {
       if (data === 'back') {
         window.dispatchEvent(new Event('orca-back'))
+        return
+      }
+      if (data === 'push-tap') {
+        pushTapListeners.forEach((listener) => listener())
         return
       }
       const message = JSON.parse(data)
@@ -131,4 +158,25 @@ export async function native(
     })
     channel.postMessage(JSON.stringify({ id, method, value, socket, headers }))
   })
+}
+import {
+  BridgeNativeVerbRefusedError,
+  readShellRefusalCode
+} from '../../src/mobile-web-shell/host-bridge/bridge-host-errors'
+
+export async function shellVerb(method: Method, params: unknown): Promise<unknown> {
+  let raw: string
+  try {
+    raw = await native(method, JSON.stringify(params))
+  } catch {
+    throw new BridgeNativeVerbRefusedError('native_verb_failed', `${method} failed in the shell`)
+  }
+  const parsed: unknown = JSON.parse(raw)
+  if (typeof parsed === 'object' && parsed !== null && 'error' in parsed) {
+    throw new BridgeNativeVerbRefusedError(
+      readShellRefusalCode({ code: parsed.error }) ?? 'native_verb_failed',
+      `${method} was refused by the shell`
+    )
+  }
+  return parsed
 }

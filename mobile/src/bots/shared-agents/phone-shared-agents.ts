@@ -100,6 +100,29 @@ export class PhoneSharedAgents {
     await this.follows.run(pairedHostId, client)
   }
 
+  detachComputer(pairedHostId: string, client: UnvalidatedRpcRequestPort): void {
+    if (this.computers.get(pairedHostId) === client) {
+      this.computers.delete(pairedHostId)
+    }
+  }
+
+  async forgetComputer(pairedHostId: string): Promise<void> {
+    this.computers.delete(pairedHostId)
+    await this.follows.settled(pairedHostId).catch(() => {})
+    await this.ready()
+    this.awaitingKey.delete(pairedHostId)
+    this.requestsOf.delete(pairedHostId)
+    this.sharingOfferedByHost.delete(pairedHostId)
+    for (const entry of this.store.list()) {
+      if (entry.pairedHostId === pairedHostId) {
+        this.forget(entry.shareId)
+        this.kept.forget(entry.shareId)
+      }
+    }
+    this.heldPoll.poll()
+    await this.store.flushed()
+  }
+
   /** Whether the computer still lists `entry` once its follow under way, if any, lands: a link that
    *  dropped may be a revoke, which ends the follow it started without the share. */
   private async stillShared(entry: PhoneSharedAgent): Promise<boolean> {

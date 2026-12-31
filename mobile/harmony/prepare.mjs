@@ -54,6 +54,19 @@ await build({
   target: 'chrome110',
   jsx: 'automatic',
   inject: [join(web, 'socket.ts')],
+  plugins: [
+    {
+      name: 'harmony-native-adapters',
+      setup(context) {
+        context.onResolve(
+          { filter: /\/(pairing-keychain|phone-shared-agent-http)$/ },
+          ({ path }) => ({
+            path: join(web, path.split('/').at(-1) + '.ts')
+          })
+        )
+      }
+    }
+  ],
   banner: { js: 'globalThis.__zod_globalConfig = { jitless: true };' },
   alias: {
     'expo-crypto': join(web, 'crypto.ts'),
@@ -64,6 +77,7 @@ await build({
   define: {
     'process.env.NODE_ENV': '"production"',
     __DEV__: 'false',
+    ORCA_HARMONY_PUSH: JSON.stringify(process.env.ORCA_HARMONY_PUSH === '1'),
     ORCA_MOBILE_PAGE: JSON.stringify({ buildId, pageVersion, routes })
   }
 })

@@ -1,7 +1,22 @@
-import { Configuration, ConfigurationConstant, UIAbility } from '@kit.AbilityKit'
+import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 
 export default class EntryAbility extends UIAbility {
+  onCreate(want: Want): void {
+    this.rememberNotification(want)
+  }
+
+  onNewWant(want: Want): void {
+    this.rememberNotification(want)
+  }
+
+  private rememberNotification(want: Want): void {
+    const data = want.parameters?.['orcaPush']
+    if (typeof data === 'string' && data.length <= 4096) {
+      AppStorage.setOrCreate('orcaPushTap', data)
+    }
+  }
+
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
     const main = stage.getMainWindowSync()
     await main.setWindowLayoutFullScreen(true)

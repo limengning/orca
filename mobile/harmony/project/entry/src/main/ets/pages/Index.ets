@@ -3,13 +3,18 @@ import { window } from '@kit.ArkUI'
 import { webview } from '@kit.ArkWeb'
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit'
 import { connection } from '@kit.NetworkKit'
+import { notificationManager } from '@kit.NotificationKit'
+import { pushService } from '@kit.PushKit'
 import { vibrator } from '@kit.SensorServiceKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { LocalResources, PAGE_ORIGIN, SHELL_ORIGIN } from '../LocalResources'
 import { DirectSocket } from '../DirectSocket'
-import { forgetPairing, readPairing, savePairing } from '../Pairing'
+import { forgetLegacyPairing, forgetPairing, listPairings, readLegacyPairing, readPairing, savePairing } from '../Pairing'
 import { MediaStaging } from '../MediaStaging'
 import { AudioCapture } from '../AudioCapture'
+import { DeviceState } from '../DeviceState'
+import { FileHandoff } from '../FileHandoff'
+import { requestSharedAgentMessages } from '../SharedAgentHttp'
 
 interface Request {
   id: number
@@ -36,6 +41,8 @@ struct Index {
   private socket: DirectSocket = new DirectSocket()
   private media: MediaStaging = new MediaStaging()
   private audioCapture: AudioCapture = new AudioCapture()
+  private deviceState: DeviceState = new DeviceState(this.context)
+  private files: FileHandoff = new FileHandoff(this.context, () => this.appForeground)
   @State private pasteVisible: boolean = false
   private finishPaste?: (granted: boolean) => void
   private canGoBack: boolean = false
@@ -44,6 +51,13 @@ struct Index {
   private networkRegistered: boolean = false
   private publishedNetwork: string = ''
   @StorageProp('appForeground') @Watch('onAppForegroundChange') appForeground: boolean = true
+  @StorageProp('orcaPushTap') @Watch('onPushTapChanged') pushTap: string = ''
+
+  private onPushTapChanged(): void {
+    if (this.pushTap && this.port) {
+      this.port.postMessageEvent('push-tap')
+    }
+  }
 
   private onAppForegroundChange(): void {
     if (this.appForeground) {
@@ -147,13 +161,55 @@ struct Index {
       case 'close':
         this.socket.close(request.socket)
         break
-      case 'read':
-        return readPairing()
-      case 'save':
+      case 'pairing.list':
+        return listPairings()
+      case 'pairing.read':
+        return readPairing(request.value)
+      case 'pairing.save':
         await savePairing(request.value)
         break
-      case 'forget':
-        await forgetPairing()
+      case 'pairing.forget':
+        await forgetPairing(request.value)
+        break
+      case 'pairing.legacy':
+        return readLegacyPairing()
+      case 'pairing.legacy.remove':
+        await forgetLegacyPairing()
+        break
+      case 'store.rows':
+        return this.deviceState.rows(request.value)
+      case 'store.wipe':
+        return this.deviceState.wipe(request.value, request.socket === 1 ? 'cache' : '')
+      case 'store.private':
+        return this.deviceState.privateItem(request.value)
+      case 'shared.http':
+        return requestSharedAgentMessages(request.value)
+      case 'push.tap': {
+        const tap = this.pushTap
+        AppStorage.setOrCreate('orcaPushTap', '')
+        return tap
+      }
+      case 'push.token':
+        if (!this.appForeground) {
+          throw new Error('Push token requires the foreground')
+        }
+        if (request.value === 'enable' && !await notificationManager.isNotificationEnabled()) {
+          await notificationManager.requestEnableNotification(this.context)
+        }
+        return await notificationManager.isNotificationEnabled() ? pushService.getToken() : ''
+      case 'file.begin':
+        return this.files.begin(request.value)
+      case 'file.append':
+        return this.files.append(request.value)
+      case 'file.release':
+        this.files.release(request.value)
+        break
+      case 'file.present':
+        return this.files.present(request.value)
+      case 'file.fetchImage':
+        return this.files.fetchImage(JSON.parse(request.value) as string)
+      case 'file.nameImage':
+        this.files.nameImage(request.value)
         break
       case 'scan':
         try {
@@ -248,6 +304,7 @@ struct Index {
 
   private resetSession(): void {
     this.dismissPaste(false)
+    this.files.reset()
     this.audioCapture.dispose()
     this.media = new MediaStaging()
   }

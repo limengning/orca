@@ -72,15 +72,29 @@ job reports in its summary whether the PR changes them, which means dev clients 
 ## HarmonyOS NEXT
 
 The HarmonyOS phone and tablet project targets API 26.0.1 and supports API 12 and later.
-It packages the mobile web screens with the app and uses ArkWeb, Scan Kit, Asset Store and
-Network Kit. It remembers one computer and reconnects on launch. It normally tries a direct
-connection first and can fall back to Relay when the pairing includes a saved Relay endpoint
-and credential. On cellular it skips the initial private LAN dial when Relay is available.
-When Wi-Fi returns, it tries the direct connection again and switches only after the computer
-authenticates.
-Use Photos or Files to attach up to eight items (18 MiB each). Dictation uses the phone's
-microphone and transcribes on the paired computer. Push notifications and shared agents are
-unavailable in this build.
+It packages the mobile web screens with the app. Pair more than one computer via QR or paste,
+switch between them from the paired-computer list, and resume the last used computer on launch.
+Pairings use Asset Store; drafts and cached rows are isolated per computer in the encrypted
+device database. Removing a computer removes its saved pairing, drafts, cache and shared-agent
+credentials on the phone.
+
+Connections normally try LAN first and can fall back to Relay when provisioned. On cellular,
+the app skips the initial private LAN dial when Relay is available. When Wi-Fi returns, it
+switches back only after authenticating the direct connection. Attach up to eight items (18 MiB
+each) from Photos or Files. Use the OS viewer, share sheet, clipboard, or gallery for supported
+downloads. Dictation records on the phone and transcribes on the paired computer; the Harmony
+shell does not currently offer on-device transcription or the iPhone's separate terminal key rail.
+Shared-agent routes use the same paired-computer, Relay, and Connector operations as the other
+mobile shells; the account and agent host must already support sharing.
+
+The first AppGallery release leaves Huawei push disabled. To build for push testing, set
+`ORCA_HARMONY_PUSH=1` when preparing the bundled resources. In that build, push is opt-in under
+**Notifications** for each paired computer. Delivery requires notification permission, Huawei
+Push Kit enabled for the app, and a compatible desktop and
+[configured push gateway](../cloud/README.md#mobile-push-gateway). Tapping an alert can open its
+workspace on a still-paired computer. Disabling while the computer is unreachable queues a retry
+on reconnect; if you remove an offline computer, also revoke the phone in that computer's Orca
+settings to retire any registration still held there.
 
 From the repository root, with Node.js 24+ and pnpm, prepare the bundled resources:
 
@@ -91,9 +105,17 @@ pnpm -C mobile harmony:prepare
 ```
 
 Open [harmony/project](harmony/project) in DevEco Studio with the HarmonyOS 26.0.1 SDK.
-Configure signing for your device and build the entry HAP. Re-run `pnpm -C mobile harmony:prepare`
-after changing the web screens or shell. To pair, open **Settings → Mobile** on the computer,
-scan the QR code or paste the pairing code on the phone, and confirm the computer address.
+Use a debug provisioning profile for `site.6980.orca` and build the entry HAP. Re-run
+`pnpm -C mobile harmony:prepare` after changing the web screens or shell. To pair, open
+**Settings → Mobile** on the computer, scan the QR code or paste the pairing code on the phone,
+and confirm the computer address. A different bundle ID is a separate app and must be paired again.
+
+For AppGallery, leave `ORCA_HARMONY_PUSH` unset when preparing the resources. Configure the
+release keystore (`.p12`, key alias, keystore password and key password), release certificate
+(`.cer`), and AppGallery distribution profile (`.p7b`) for `site.6980.orca`, keeping the signing
+material and passwords outside source control. Run
+`devecocli build --product default --build-mode release` from the Harmony project and upload the
+signed `.app` through AppGallery Connect. See the [HarmonyOS test matrix](harmony/project/TESTING.md).
 
 ## Run checks on a temporary Android emulator
 

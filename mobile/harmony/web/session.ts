@@ -1,10 +1,17 @@
 import { createBridgeHost } from '../../src/mobile-web-shell/host-bridge/bridge-host'
 import { mintShellSessionId } from '../../src/mobile-web-shell/session/shell-session-id'
 import type { BridgeHost } from '../../src/mobile-web-shell/host-bridge/bridge-host-contract'
+import { sharedAgentBridgeRoutes } from '../../src/bots/shared-agents/shared-agent-call-routing'
+import { phoneSharedAgents } from '../../src/bots/shared-agents/phone-shared-agents'
 import {
-  BridgeNativeVerbRefusedError,
-  readShellRefusalCode
-} from '../../src/mobile-web-shell/host-bridge/bridge-host-errors'
+  directPairingInstallationIds,
+  setHostReachesOffLan
+} from '../../src/host-descriptors/direct-pairing-installations'
+import { isTailscaleEndpoint } from '../../../src/shared/remote-runtime/remote-runtime-tailscale-hint'
+import { BRIDGE_DIRECT_PAIRINGS_VERB } from '../../src/mobile-web-shell/bridge/native-capabilities/bridge-direct-pairings-verb'
+import { serveSharedAgentsVerb } from '../../src/bots/shared-agents/shared-agents-verb-server'
+import { BRIDGE_SHARED_AGENTS_VERB } from '../../src/mobile-web-shell/bridge/native-capabilities/bridge-shared-agents-verb'
+import { BRIDGE_STORE_VERB } from '../../src/mobile-web-shell/bridge/native-capabilities/bridge-store-verb'
 import {
   audioReadParamsSchema,
   audioReadResultSchema,
@@ -29,6 +36,7 @@ import {
   clipboardReadParamsSchema,
   clipboardReadResultSchema,
   clipboardWriteParamsSchema,
+  isBridgeHostFileVerb,
   linkOpenParamsSchema,
   storageReadParamsSchema
 } from '../../src/mobile-web-shell/bridge/native-capabilities/bridge-native-verbs'
@@ -41,6 +49,7 @@ import {
 } from '../../src/mobile-web-shell/bridge/protocol/bridge-frame-fields'
 import { readBridgeClientMessage } from '../../src/mobile-web-shell/bridge/protocol/bridge-envelope'
 import { BRIDGE_WORKSPACE_PEER_ROUTES_GRANT } from '../../src/mobile-web-shell/bridge/page-lifecycle/workspace-peer-route-support'
+import { BRIDGE_OPEN_ROUTE_PARAM } from '../../src/mobile-web-shell/bridge/page-lifecycle/bridge-route-update'
 import {
   routeViewOf,
   type MobileWebPageRoute
@@ -59,9 +68,18 @@ import {
 import { startRuntimeStatusProbe } from '../../src/transport/connection/runtime-status-probe'
 import { markCompleteShellHostStatus } from '../../src/transport/connection/proven-host-status'
 import type { HostStatusReply } from '../../src/transport/hosts/host-status-reply-schema'
-import { native, onAppState, onInsets, type Method } from './native'
-import { compatible, type Computer, type ConnectionFailure } from './pairing'
+import { native, onAppState, onInsets, shellVerb } from './native'
+import { serveDeviceRows, wipeDeviceRows } from './device-state'
+import { createFileHandoff } from './file-handoff'
+import {
+  clearInstallation,
+  compatible,
+  rememberInstallation,
+  type Computer,
+  type ConnectionFailure
+} from './pairing'
 import { openConnection, type ConnectionProgress } from './connection'
+import { harmonyPushEnabled, renewPush } from './push'
 
 declare const ORCA_MOBILE_PAGE: {
   buildId: string
@@ -85,25 +103,17 @@ const grants = new Set([
   'native.media.skipped',
   'native.audio.start',
   'native.audio.read',
-  'native.audio.stop'
+  'native.audio.stop',
+  'native.pdf.view',
+  'native.document.view',
+  'native.file.share',
+  'native.video.save',
+  'native.image.act',
+  BRIDGE_DIRECT_PAIRINGS_VERB,
+  BRIDGE_SHARED_AGENTS_VERB,
+  BRIDGE_STORE_VERB
 ])
 
-async function shellVerb(method: Method, params: unknown): Promise<unknown> {
-  let raw: string
-  try {
-    raw = await native(method, JSON.stringify(params))
-  } catch {
-    throw new BridgeNativeVerbRefusedError('native_verb_failed', `${method} failed in the shell`)
-  }
-  const parsed: unknown = JSON.parse(raw)
-  if (typeof parsed === 'object' && parsed !== null && 'error' in parsed) {
-    throw new BridgeNativeVerbRefusedError(
-      readShellRefusalCode({ code: parsed.error }) ?? 'native_verb_failed',
-      `${method} was refused by the shell`
-    )
-  }
-  return parsed
-}
 const routes = ORCA_MOBILE_PAGE.routes
   .filter((route) => route.grants.every((grant) => grants.has(grant)))
   .map((route) => ({
@@ -133,6 +143,9 @@ export function openComputer(
   }
   const connection = openConnection(computer, () => visible, progress)
   const { client } = connection
+  const agentRoutes = sharedAgentBridgeRoutes(client, id)
+  const agents = phoneSharedAgents()
+  const files = createFileHandoff(agentRoutes.client, () => visible)
   const pathname = '/h/' + id
   const frame = document.createElement('iframe')
   frame.title = 'Orca'
@@ -140,7 +153,20 @@ export function openComputer(
   const scheme = matchMedia('(prefers-color-scheme: dark)')
   const colorScheme = () => (scheme.matches ? 'dark' : 'light')
   let backClaimed = false
+  let openTarget: string | undefined
+  let closed = false
   let status: HostStatusReply | null = null
+  const route = () => ({
+    pathname,
+    params: openTarget ? { [BRIDGE_OPEN_ROUTE_PARAM]: openTarget } : undefined
+  })
+  const canRenewPush = () => !closed && visible && client.getState() === 'connected'
+  const refreshPush = () => {
+    if (canRenewPush()) {
+      void renewPush(computer, client, canRenewPush)
+    }
+  }
+  const pushTimer = harmonyPushEnabled ? setInterval(refreshPush, 15 * 60_000) : undefined
   let stopProbe: (() => void) | undefined
   let safeArea: BridgeSafeAreaInsets = ZERO_SAFE_AREA_INSETS
   const publishInsets = (next: BridgeSafeAreaInsets): void => {
@@ -186,7 +212,7 @@ export function openComputer(
     clearTimeout(timeout)
     timeout = setTimeout(() => events.leave('page'), 20_000)
     bridge = createBridgeHost({
-      client,
+      ...agentRoutes,
       ...routeViewOf(routes, pathname),
       supportedShellGrants: [
         BRIDGE_FAULT_GRANT,
@@ -198,7 +224,7 @@ export function openComputer(
       buildId: ORCA_MOBILE_PAGE.buildId,
       sessionId: mintShellSessionId(),
       sessionEstablished: false,
-      route: { pathname },
+      route: route(),
       safeAreaInsets: safeArea,
       host: {
         id,
@@ -231,6 +257,24 @@ export function openComputer(
         }
       },
       serveNativeVerb: async (verb, params) => {
+        if (isBridgeHostFileVerb(verb)) {
+          return files.serve(verb, params)
+        }
+        if (verb === 'native.image.act') {
+          return files.serveImage(params)
+        }
+        if (verb === BRIDGE_STORE_VERB) {
+          if (client.getState() === 'auth-failed') {
+            throw new Error('Pairing must be renewed')
+          }
+          return serveDeviceRows(id, params)
+        }
+        if (verb === BRIDGE_SHARED_AGENTS_VERB) {
+          return serveSharedAgentsVerb(agents, id, params)
+        }
+        if (verb === BRIDGE_DIRECT_PAIRINGS_VERB) {
+          return { installationIds: directPairingInstallationIds(id).slice(0, 256) }
+        }
         if (verb === 'native.storage.read') {
           const { key } = storageReadParamsSchema.parse(params)
           return {
@@ -319,7 +363,12 @@ export function openComputer(
         backClaimed = claimed
       },
       onPageLocation: () => {},
-      onRouteParamClear: () => {}
+      onRouteParamClear: (param, value) => {
+        if (param === BRIDGE_OPEN_ROUTE_PARAM && value === openTarget) {
+          openTarget = undefined
+          bridge?.publishRoute(route())
+        }
+      }
     })
     if (pendingReady) {
       bridge.receive(pendingReady)
@@ -335,6 +384,8 @@ export function openComputer(
     }
     const state = client.getState()
     if (state === 'auth-failed') {
+      clearInstallation(id)
+      void wipeDeviceRows(id, true).catch(() => {})
       events.leave('refused')
     } else if (state === 'connected') {
       progress('checking')
@@ -344,6 +395,10 @@ export function openComputer(
           return
         }
         status = markCompleteShellHostStatus(result)
+        rememberInstallation(computer, status)
+        setHostReachesOffLan(id, !!computer.relayState || isTailscaleEndpoint(endpoint))
+        refreshPush()
+        void agents.syncComputer(id, client).catch(() => {})
         void connection.resumePendingRelay()
         if (bridge) {
           bridge.publishHostStatus()
@@ -361,6 +416,7 @@ export function openComputer(
     visible = next
     if (!next) {
       connection.cancelRecovery()
+      files.dispose()
       bridge?.sendAppFrame({ type: 'appInactive' })
       return
     }
@@ -368,6 +424,7 @@ export function openComputer(
     client.notifyForeground('app-resume')
     connection.scheduleRecovery()
     bridge?.sendAppFrame({ type: 'appResumed', round: ++round })
+    refreshPush()
   }
   const visibilityChanged = (): void => setVisibility(!document.hidden)
   const stopAppState = onAppState((state) => setVisibility(state === 'foreground'))
@@ -383,7 +440,15 @@ export function openComputer(
   connectionChanged()
   return {
     back: () => backClaimed && (bridge?.sendBack() ?? false),
+    open(href: string) {
+      openTarget = href
+      bridge?.publishRoute(route())
+    },
     close: () => {
+      closed = true
+      clearInterval(pushTimer)
+      files.dispose()
+      agents.detachComputer(id, client)
       stopInsets()
       stopAppState()
       clearTimeout(timeout)

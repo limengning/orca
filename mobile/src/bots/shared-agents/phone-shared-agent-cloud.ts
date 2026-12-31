@@ -8,6 +8,7 @@ import {
   type ConnectorShareHoldRequest
 } from '../../../../src/shared/connector-share-contract'
 import type { z } from 'zod'
+import { fetchSharedAgentMessage } from './phone-shared-agent-http'
 
 const REQUEST_TIMEOUT_MS = 15_000
 
@@ -26,7 +27,7 @@ async function call<T>(
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS)
   try {
-    const response = await fetch(new URL(path, origin).toString(), {
+    const response = await fetchSharedAgentMessage(new URL(path, origin).toString(), {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         authorization: `Bearer ${credential}`,

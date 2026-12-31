@@ -1,21 +1,59 @@
 {
   app: {
-    signingConfigs: [],
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          certpath: 'C:\\Users\\LMN-PC\\.ohos\\config\\default_project_3cSHFM4rcpVrhJg65VWciIzwKInCldbOIXoZyqC1ZLM=.cer',
+          keyAlias: 'debugKey',
+          keyPassword: '0000001B733374050CF38639F5CC33E110A5A1909E4018E3F336ABDC127FA20099D270DA71305B0D6B6974',
+          profile: 'C:\\Users\\LMN-PC\\.ohos\\config\\default_project_3cSHFM4rcpVrhJg65VWciIzwKInCldbOIXoZyqC1ZLM=.p7b',
+          signAlg: 'SHA256withECDSA',
+          storeFile: 'C:\\Users\\LMN-PC\\.ohos\\config\\default_project_3cSHFM4rcpVrhJg65VWciIzwKInCldbOIXoZyqC1ZLM=.p12',
+          storePassword: '0000001B7351C35916AEC96E0F8EE9AF2A186E99B9832D6F5DDE168D12873A8C3CE7532284857C7BE34A21'
+        }
+      }
+    ],
     products: [
       {
         name: 'default',
+        signingConfig: 'release',
         compatibleSdkVersion: '5.0.0(12)',
         targetSdkVersion: '26.0.1',
         runtimeOS: 'HarmonyOS'
       }
     ],
-    buildModeSet: [{ name: 'debug' }, { name: 'release' }]
+    buildModeSet: [
+      {
+        name: 'debug'
+      },
+      {
+        name: 'release'
+      }
+    ],
+    capabilities: [
+      {
+        bundleName: 'site.6980.orca',
+        config: [
+          {
+            name: 'Push Kit',
+            capability: 'com.huawei.service.push.base_service'
+          }
+        ]
+      }
+    ]
   },
   modules: [
     {
       name: 'entry',
       srcPath: './entry',
-      targets: [{ name: 'default', applyToProducts: ['default'] }]
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: ['default']
+        }
+      ]
     }
   ]
 }
