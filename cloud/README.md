@@ -28,8 +28,8 @@ the validation required before rolling out the updated images and host pins.
   mutation lease, the Terraform checkout, and the narrow Compute mutation used
   when a registered target is superseded. The workflow that calls it holds read
   and invoke rights only, never those mutation permissions.
-- `apps/push` and `packages/push-contract`: the mobile push gateway that holds
-  the APNs key and sends to phones through APNs and FCM, and its wire contract.
+- `apps/push` and `packages/push-contract`: the mobile push gateway and its wire
+  contract for APNs, FCM and optional HarmonyOS Push Kit delivery.
   Deployment and operations are owned by the private `stablyai/orca-cloud` repository.
 - `packages/connector-contract`: the wire contract between Orca and the
   connector service, which receives Slack, Linear and GitHub events for signed-in
@@ -62,6 +62,14 @@ and local development. Configure it with `ORCA_PUSH_PUBLIC_URL`, `ORCA_PUSH_FCM_
 optionally `ORCA_PUSH_APNS_TOPIC`. The FCM credential comes from
 the runtime service account, so no key material is configured for Android. See
 [push gateway operations](https://github.com/stablyai/orca-cloud/blob/main/cloud/docs/push-gateway.md) for deployment and recovery.
+
+For HarmonyOS, enable Push Kit and the `WORK` notification category in the app's AppGallery
+Connect project. Set `ORCA_PUSH_HARMONY_CLIENT_ID` to the app's client id and inject the Push
+Kit-authorized service account JSON as `ORCA_PUSH_HARMONY_SERVICE_ACCOUNT` from the gateway's
+secret store. The service account supplies the project id for v3 sends; the app client id is
+used for v1 notification revocations. Deploy both options together or leave both unset. Hosts
+with Harmony registrations use the gateway, not the push edge. Do not copy the service account
+into a phone or desktop build or reuse the app's signing credentials for Push Kit.
 
 Logging is aggregate counters only. Tokens, notification titles, notification
 bodies, and full host fingerprints never reach a log line.

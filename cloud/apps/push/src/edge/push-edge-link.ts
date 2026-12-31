@@ -62,6 +62,9 @@ export class PushEdgeLink {
     try {
       const readAt = this.now
       const offer: EdgeHostOffer = { hostFingerprint, devices: await readDevices(), readAt }
+      if (offer.devices.some((device) => device.platform === 'harmony')) {
+        return null
+      }
       const answer = EdgeHostAnswerSchema.parse(
         await this.post('/internal/hosts/offer', offer, OFFER_TIMEOUT_MS)
       )

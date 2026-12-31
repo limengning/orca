@@ -57,6 +57,9 @@ export class AlertSender {
     }
     const { collapseId } = alert
     const delivery = { ...buildPushDelivery({ ...alert, hostFingerprint: alert.host }), collapseId }
+    if (device.platform === 'harmony') {
+      return { status: 'error', reason: 'harmony_requires_gateway' }
+    }
     const outcome =
       device.platform === 'ios'
         ? await this.providers.apns.send(delivery, {

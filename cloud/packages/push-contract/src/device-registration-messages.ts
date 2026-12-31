@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { OpaqueIdSchema } from './wire-scalars.js'
 
-export const PushPlatformSchema = z.enum(['ios', 'android'])
+export const PushPlatformSchema = z.enum(['ios', 'android', 'harmony'])
 export const ApnsEnvironmentSchema = z.enum(['sandbox', 'production'])
 export const PushNotificationSourceSchema = z.enum([
   'agent-task-complete',
@@ -13,6 +13,7 @@ export const PushAgentStateSchema = z.enum(['needs-input', 'finished'])
 // APNs tokens are variable-length byte strings, including longer simulator tokens.
 const APNS_TOKEN_PATTERN = /^(?:[0-9a-fA-F]{2})+$/
 const FCM_TOKEN_PATTERN = /^[A-Za-z0-9_:.-]{32,4096}$/
+const HARMONY_TOKEN_PATTERN = /^[\x21-\x7e]{16,4096}$/
 
 export const PushDeviceRegistrationRequestSchema = z
   .object({
@@ -48,11 +49,14 @@ export const PushDeviceRegistrationRequestSchema = z
         message: 'apnsEnvironment is ios only'
       })
     }
-    if (!FCM_TOKEN_PATTERN.test(value.token)) {
+    const harmony = value.platform === 'harmony'
+    if (!(harmony ? HARMONY_TOKEN_PATTERN : FCM_TOKEN_PATTERN).test(value.token)) {
       context.addIssue({
         code: 'custom',
         path: ['token'],
-        message: 'android token must be an FCM registration string'
+        message: harmony
+          ? 'invalid HarmonyOS Push Kit token'
+          : 'android token must be an FCM registration string'
       })
     }
   })

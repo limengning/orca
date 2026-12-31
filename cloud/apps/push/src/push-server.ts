@@ -54,6 +54,7 @@ import {
 import { createPushReadiness } from './http/push-readiness.js'
 import { answerRequestError } from './http/push-request-error.js'
 import { PushRequestDrain } from './http/push-request-drain.js'
+import { HarmonyPushClient } from './providers/harmony/harmony-push-client.js'
 
 export type PushServerOptions = {
   now?: () => number
@@ -98,6 +99,7 @@ export function createPushServer(
   )
   const apnsTransport = options.apnsTransport ?? (config.apns ? createApnsHttp2Transport() : null)
   const apnsToken = config.apns && new ApnsAuthenticationToken(config.apns, now)
+  const harmony = config.harmony && new HarmonyPushClient(config.harmony, fetch, now)
   const edge =
     config.edge &&
     new PushEdgeLink(config.edge, {
@@ -107,6 +109,7 @@ export function createPushServer(
     })
   const dispatcher = new PushDispatcher({
     devices,
+    ...(harmony && { harmony }),
     ...(edge && { edgeCovers: (query) => edge.covers(query) }),
     ...(apnsToken && apnsTransport
       ? {
@@ -256,6 +259,9 @@ export function createPushServer(
       await context.req.json().catch(() => null)
     )
     if (!body.success) return context.json({ error: 'invalid_request' }, 400)
+    if (body.data.platform === 'harmony' && !harmony) {
+      return context.json({ error: 'harmony_not_configured' }, 503)
+    }
     const registered = await devices.upsert({
       hostFingerprint: context.get('hostFingerprint'),
       deviceId: body.data.deviceId,
@@ -270,6 +276,9 @@ export function createPushServer(
       return context.json({ error: 'too_many_devices' }, 409)
     }
     if (context.get('onEdge')) {
+      if (body.data.platform === 'harmony') {
+        return context.json({ error: 'session_expired' }, 401)
+      }
       const host = context.get('hostFingerprint')
       for (const device of await devices.exportForEdge(host, registered.registrationId)) {
         if (!(await edge?.putDevice(host, device))) {

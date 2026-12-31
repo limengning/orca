@@ -2,6 +2,7 @@ import type { DurablePushStore, QueuedPushDelivery } from './durable-push-store.
 import type { ApnsClient } from '../providers/apns/apns-client.js'
 import type { PushDeviceRegistryStore } from '../devices/device-registry-store.js'
 import type { FcmClient } from '../providers/fcm/fcm-client.js'
+import type { HarmonyPushClient } from '../providers/harmony/harmony-push-client.js'
 import { fingerprintLogPrefix } from '../host-auth/host-fingerprint.js'
 import { buildPushDelivery } from './push-delivery-message.js'
 import { receiptRecipient } from './receipt-recipient.js'
@@ -13,6 +14,7 @@ export type PushDispatcherOptions = {
   devices: PushDeviceRegistryStore
   apns?: ApnsClient
   fcm?: FcmClient
+  harmony?: HarmonyPushClient
   onOutcome?: (outcome: PushProviderOutcome['status']) => void
   // Asks the push edge about a receipt it issued.
   edgeCovers?: (query: EdgeReceiptQuery) => Promise<boolean>
@@ -49,6 +51,10 @@ export class PushDispatcher {
             apnsEnvironment: device.apnsEnvironment ?? 'production'
           })
         : { status: 'error', reason: 'apns_not_configured' }
+    } else if (device.platform === 'harmony') {
+      outcome = this.options.harmony
+        ? await this.options.harmony.send(delivery, { token: device.token })
+        : { status: 'error', reason: 'harmony_not_configured' }
     } else {
       outcome = this.options.fcm
         ? await this.options.fcm.send(delivery, { token: device.token })
